@@ -155,7 +155,7 @@ adapters. Inside the adapter, a `generation_config` mapping in `params` merges i
 request's generation_config, so `thinking_level` never drops the output ceiling. Between a
 model's `request_defaults` and a suite's `params` the merge stays per top-level key: a suite
 that sets its own `generation_config` replaces the model's, `thinking_level` included. `examples/prices.yaml` gains `gemini-4-argon` at its introductory $2/$10 rate
-(through 2026-11-30; the row says what it becomes on Dec 1) with `thinking_level: low`, the
+(through 2026-11-30; $4/$20 from 2026-12-01, see the entry above) with `thinking_level: low`, the
 lowest level, since Argon cannot turn thinking off.
 
 `run` builds its per-provider key map from `providers.ENV_KEYS`. It had two providers
