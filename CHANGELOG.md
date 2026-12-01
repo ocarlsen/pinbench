@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+`examples/prices.yaml`: `gemini-4-argon` moves from its introductory $2.00 / $10.00 to the
+standard-tier $4.00 input / $20.00 output per 1M tokens, which Google's pricing page lists from
+2026-12-01. Runs priced before this change cost Argon at half its current rate.
+
 The summaries-facts judge moves from `gpt-6.1-sol` to `gpt-6.2-sol` (price row added); rubric,
 points and policy are unchanged. A check against a pass rule written before the first gpt-6.2-sol
 call (negative control 10 of 10, key-fact calls identical on 40 recorded summaries) passed, and
