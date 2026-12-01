@@ -125,7 +125,7 @@ passage itself is inconsistent (the halves add up to a six-point win, the text s
 Argon reported six points, on run 2 with a note saying so. True in the world, unsupported by the
 source; a summarizer should not silently correct its input. The passage is left as is so this
 run stays reproducible. The others were small embellishments ("sixth annual", "most lengthy
-discussion of the year"). Argon's introductory price doubles on 2026-12-01, which would also fail
+discussion of the year"). Argon's price doubled on 2026-12-01, which would also fail
 the cost check (about 1.4x Sonnet per item).
 
 How far to trust the judge:

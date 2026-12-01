@@ -60,7 +60,8 @@ models:
   gemini-4-argon:
     # Standard tier, paid: $4.00 input / $20.00 output per 1M tokens, one rate at every
     # context length; output is "Output price (including thinking tokens)". The introductory
-    # $2.00 / $10.00 rate ended November 30, 2026. Read 2026-12-01.
+    # $2.00 / $10.00 rate ended November 30, 2026 (per the page as read 2026-10-29).
+    # Read 2026-12-01.
     input: 4.00
     output: 20.00
     source: "https://ai.google.dev/gemini-api/docs/pricing"
