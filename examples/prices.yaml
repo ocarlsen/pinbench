@@ -58,12 +58,11 @@ models:
     # (platform.claude.com/docs/en/about-claude/pricing, "Batch processing"; read 2026-11-10).
     batch_multiplier: 0.5
   gemini-4-argon:
-    # Introductory standard-tier rate, "through November 30, 2026"; the same page lists
-    # $4.00 input / $20.00 output "starting December 1, 2026". Update this row on Dec 1:
-    # pinbench prices from this file, never a live lookup. Output includes thinking tokens.
-    # Read 2026-10-29.
-    input: 2.00
-    output: 10.00
+    # Standard tier, paid: $4.00 input / $20.00 output per 1M tokens, one rate at every
+    # context length; output is "Output price (including thinking tokens)". The introductory
+    # $2.00 / $10.00 rate ended November 30, 2026. Read 2026-12-01.
+    input: 4.00
+    output: 20.00
     source: "https://ai.google.dev/gemini-api/docs/pricing"
     # Thinking cannot be turned off on this model; levels are low, medium (default) and
     # high (https://ai.google.dev/gemini-api/docs/latest-model, read 2026-10-29). "low" is
