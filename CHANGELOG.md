@@ -5,11 +5,9 @@
 `examples/prices.yaml`: `gemini-4-argon` is retired. Google redirects it to `gemini-4-carbon` from
 2026-12-15 (Google AI Studio deprecation notice, "Gemini 4 Argon redirects to Gemini 4 Carbon
 Dec 15"), so a run pinned to Argon would measure Carbon under Argon's name. A run that names it now
-refuses for lack of a price row. Recorded Argon runs (2026-10-29) are unchanged.
-
-`examples/prices.yaml`: `gemini-4-argon` moves from its introductory $2.00 / $10.00 to the
-standard-tier $4.00 input / $20.00 output per 1M tokens, which Google's pricing page lists from
-2026-12-01. Runs priced before this change cost Argon at half its current rate.
+refuses for lack of a price row. Recorded Argon runs (2026-10-29) are unchanged; they were priced
+at the introductory $2.00 / $10.00 per 1M tokens, half the standard-tier $4.00 / $20.00 that
+the row carried from 2026-12-01 (Google's pricing page).
 
 The summaries-facts judge moves from `gpt-6.1-sol` to `gpt-6.2-sol` (price row added); rubric,
 points and policy are unchanged. A check against a pass rule written before the first gpt-6.2-sol
