@@ -8,8 +8,7 @@ text; that status is recorded as the stop reason and scoring treats it as trunca
 
 Two Gemini-specific shapes:
 - Thinking is set with `generation_config.thinking_level`, and which levels a model accepts
-  varies by model (Gemini 4 Argon takes low/medium/high, default medium, and cannot turn
-  thinking off; ai.google.dev/gemini-api/docs/latest-model, read 2026-10-29). That is a
+  varies by model (see ai.google.dev/gemini-api/docs/latest-model). That is a
   per-model `request_defaults` row in prices.yaml, never a default here. Because the setting
   is nested, a `generation_config` mapping in `params` is merged INTO the body's
   generation_config (so it keeps max_output_tokens); every other key goes on the body as is.
@@ -20,7 +19,7 @@ Two Gemini-specific shapes:
 
 Continuation (https://aistudio.google.com/docs/long-decode; ai.google.dev/gemini-api/docs/long-decode
 redirects there; read 2026-11-13). A non-streaming hop is capped at 32,768 tokens on gemini-4-carbon
-and gemini-4-argon (65,536 on gemini-4-hydrogen), so a long thinking run can end a hop with top-level
+(65,536 on gemini-4-hydrogen), so a long thinking run can end a hop with top-level
 `status: "requires_continuation"` and a top-level `continuation_token`. `max_output_tokens` is the
 thinking+output limit for the whole interaction. In REST the client loops: while status is
 `requires_continuation`, POST again with the same model, system instruction and generation config
@@ -58,7 +57,7 @@ import urllib.error
 import urllib.request
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-# Smallest non-streaming single-hop cap (gemini-4-carbon / gemini-4-argon); the hop bound uses it.
+# Smallest non-streaming single-hop cap (gemini-4-carbon); the hop bound uses it.
 HOP_CAP_TOKENS = 32768
 
 

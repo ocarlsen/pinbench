@@ -57,21 +57,6 @@ models:
     # Message Batches API: "a 50 percent discount on both input and output tokens"
     # (platform.claude.com/docs/en/about-claude/pricing, "Batch processing"; read 2026-11-10).
     batch_multiplier: 0.5
-  gemini-4-argon:
-    # Standard tier, paid: $4.00 input / $20.00 output per 1M tokens, one rate at every
-    # context length; output is "Output price (including thinking tokens)". The introductory
-    # $2.00 / $10.00 rate ended November 30, 2026 (per the page as read 2026-10-29).
-    # Read 2026-12-01.
-    input: 4.00
-    output: 20.00
-    source: "https://ai.google.dev/gemini-api/docs/pricing"
-    # Thinking cannot be turned off on this model; levels are low, medium (default) and
-    # high (https://ai.google.dev/gemini-api/docs/latest-model, read 2026-10-29). "low" is
-    # the lowest setting, the nearest match to the thinking-off rows above. A suite that sets
-    # its own `generation_config` replaces this whole mapping (suite params win per top-level
-    # key), so such a suite must repeat thinking_level or Argon runs at medium.
-    request_defaults:
-      generation_config: {thinking_level: low}
   gpt-6.1-sol:
     # Standard tier, read 2026-10-29. Used as the judge in examples/suites/summaries-facts.yaml.
     input: 2.00
