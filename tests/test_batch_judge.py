@@ -194,11 +194,19 @@ def test_poll_interval_and_max_wait_are_used(tmp_path, monkeypatch, fake_http, g
 def test_judge_bodies_byte_identical_to_sync(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
     _script_judge_batch(fake_http)
     suite_path = _suite_file(tmp_path)
-    assert _run_cli(tmp_path, monkeypatch, _args(suite_path, _prices_file(tmp_path), "--batch-judge")) == 0
-    batch_body = next(r["params"] for r in fake_http.create_posts[0]["requests"] if r["custom_id"] == "0000-judge-incumbent")
-    assert "thinking" in batch_body  # the judge row's request_defaults travelled
-
     suite = suite_mod.load(suite_path)
+    # The default fake replies echo the same input on both arms. Give each
+    # answer its own text so swapping either items or arms is observable.
+    answers = {}
+    for i, item in enumerate(suite.items):
+        for arm, model in (("incumbent", "claude-sonnet-5-5"), ("candidate", GEMINI)):
+            answer = f"answer {i} {arm}"
+            answers[batch_mod.custom_id(i, f"judge-{arm}")] = (item, answer)
+            gemini_env.set_reply(model, item.input, providers.Reply(
+                output=answer, input_tokens=10, output_tokens=5, latency_ms=1, stop_reason="end_turn",
+            ))
+
+    assert _run_cli(tmp_path, monkeypatch, _args(suite_path, _prices_file(tmp_path), "--batch-judge")) == 0
     prices = prices_mod.load(tmp_path / "prices.yaml")
     captured = {}
 
@@ -211,8 +219,15 @@ def test_judge_bodies_byte_identical_to_sync(tmp_path, monkeypatch, fake_http, g
 
     monkeypatch.setattr(anthropic_provider.urllib.request, "urlopen", sync_urlopen)
     monkeypatch.setattr(providers, "route", lambda model_id: providers.ADAPTERS["anthropic"])
-    judge_mod.judge_output(JUDGE, suite.items[0], suite, "echo:Q0?", "key", params=prices.rows[JUDGE].request_defaults)
-    assert json.dumps(batch_body, sort_keys=True) == json.dumps(captured["body"], sort_keys=True)
+    requests = fake_http.create_posts[0]["requests"]
+    assert sorted(r["custom_id"] for r in requests) == sorted(answers)
+    for request in requests:
+        key = request["custom_id"]
+        item, answer = answers[key]
+        captured.clear()
+        judge_mod.judge_output(JUDGE, item, suite, answer, "key", params=prices.rows[JUDGE].request_defaults)
+        assert "thinking" in request["params"]  # the judge row's request_defaults travelled
+        assert json.dumps(request["params"], sort_keys=True) == json.dumps(captured["body"], sort_keys=True), key
 
 
 # --- arms the judge must skip are recorded, never sent -------------------------------------
@@ -569,6 +584,38 @@ def test_non_transient_4xx_on_poll_is_not_retried(tmp_path, monkeypatch, fake_ht
 
 
 # --- arm phase leaves room for the judge batch ---------------------------------------------
+
+def test_incumbent_call_keeps_the_judge_batch_reserve(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
+    suite_path = _suite_file(tmp_path)
+    prices_path = _prices_file(tmp_path)
+    plan = runner_mod.plan(suite_mod.load(suite_path), "claude-sonnet-5-5", GEMINI,
+                           prices_mod.load(prices_path), batch_judge=True)
+    reserve = plan.estimate.judge.cost_usd
+    next_call = plan.estimate.incumbent.items[1].cost_usd
+    cap = 2.0
+    # The first candidate spends enough that the next incumbent fits alone,
+    # but not alongside the judge reserve. Its fixture price is $1/M input.
+    first_inc = (100 * 2.0 + 10 * 10.0) / 1e6
+    candidate_tokens = round((cap - next_call - reserve / 2 - first_inc) * 1e6)
+    spent = first_inc + candidate_tokens / 1e6
+    assert spent + next_call <= cap < spent + next_call + reserve
+    for model, inputs, outputs in (("claude-sonnet-5-5", 100, 10), (GEMINI, candidate_tokens, 0)):
+        gemini_env.set_reply(model, "Q0?", providers.Reply(
+            output="ok", input_tokens=inputs, output_tokens=outputs, latency_ms=1, stop_reason="end_turn",
+        ))
+
+    _script_judge_batch(fake_http, n=1)
+    args = _args(suite_path, prices_path, "--batch-judge")
+    args[args.index("--cap") + 1] = str(cap)
+    assert _run_cli(tmp_path, monkeypatch, args) == 0
+    assert ("claude-sonnet-5-5", "Q1?") not in gemini_env.calls
+    run = _load(tmp_path)
+    assert run["stopped_early"] is True
+    assert run["judge_batch"]["status"] == "ended"
+    assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == [
+        "0000-judge-candidate", "0000-judge-incumbent",
+    ]
+
 
 def test_arm_phase_reserves_the_judge_batch_estimate(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
     suite_path = _suite_file(tmp_path, n=2)
