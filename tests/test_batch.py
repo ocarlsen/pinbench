@@ -12,8 +12,10 @@ PR description).
 
 from __future__ import annotations
 
+import io
 import json
 import re
+import urllib.error
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -256,6 +258,32 @@ def test_plan_batch_prints_discounted_estimate(tmp_path, fake_http):
     assert batch_plan.estimate.total_usd == pytest.approx(sync_plan.estimate.total_usd * 0.5)
     assert batch_plan.estimate.judge is not None
     assert batch_plan.estimate.judge.cost_usd == pytest.approx(sync_plan.estimate.judge.cost_usd * 0.5)
+
+
+@pytest.mark.parametrize("receipt", ["batch.json", "run.json"])
+@pytest.mark.parametrize("batch", [True, False])
+def test_run_rechecks_name_after_lock(tmp_path, monkeypatch, fake_http, receipt, batch):
+    """A competing run finishes after preflight but before we hold the name."""
+    prices = prices_mod.load(_write_prices(tmp_path))
+    suite = suite_mod.load(_write_suite(tmp_path, n=1))
+    path = tmp_path / "runs" / "shared" / receipt
+    acquire = runner_mod.resume_mod.RunLock.__enter__
+    original = b'{"writer": "first"}'
+
+    def competing_run(lock):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(original)
+        return acquire(lock)
+
+    monkeypatch.setattr(runner_mod.resume_mod.RunLock, "__enter__", competing_run)
+    monkeypatch.setattr(batch_mod, "run_batch", lambda *a, **kw: pytest.fail("batch submitted"))
+    with pytest.raises(runner_mod.PlanRefused, match="shared"):
+        runner_mod.run(
+            suite, "claude-sonnet-5-5", "claude-haiku-5-5", prices,
+            cap_usd=10, state_dir=tmp_path, name="shared", batch=batch,
+        )
+    assert path.read_bytes() == original
+    assert not (path.parent / "run.lock").exists()
 
 
 # --- 4. cap refusal uses the discounted estimate ---------------------------------------------
@@ -627,23 +655,30 @@ def test_batch_cap_exceeded_after_results_recorded_not_fatal(tmp_path, monkeypat
 
 # --- 13. max-wait exits leaving the batch running, no cancel ------------------------------------
 
-def test_batch_max_wait_exits_leaving_batch_running(tmp_path, monkeypatch, fake_http, no_sleep, capsys):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_batch_max_wait_or_interrupt_leaves_batch_running(tmp_path, monkeypatch, fake_http, no_sleep, capsys, interrupt):
     suite_path = _write_suite(tmp_path, n=1)
     prices_path = _write_prices(tmp_path)
     fake_http.create_responses = [_batch_obj(ARMS_ID, "in_progress", {"processing": 2})]
     fake_http.status_sequences[ARMS_ID] = [_batch_obj(ARMS_ID, "in_progress", {"processing": 2})]  # never ends
 
-    rc = _run_cli(
-        tmp_path, monkeypatch,
-        ["run", str(suite_path), "--incumbent", "claude-sonnet-5-5", "--candidate", "claude-haiku-5-5",
-         "--cap", "5.0", "--prices", str(prices_path), "--batch", "--name", "stuck",
-         "--poll-interval", "10", "--max-wait", "20"],
-    )
-    assert rc == 1
+    if interrupt:
+        def stop(batch_id):
+            raise KeyboardInterrupt
+        fake_http.on_get = stop
+
+    args = ["run", str(suite_path), "--incumbent", "claude-sonnet-5-5", "--candidate", "claude-haiku-5-5",
+            "--cap", "5.0", "--prices", str(prices_path), "--batch", "--name", "stuck",
+            "--poll-interval", "10", "--max-wait", "20"]
+    assert _run_cli(tmp_path, monkeypatch, args) == (130 if interrupt else 1)
     assert fake_http.cancel_posts == []
     err = capsys.readouterr().err
     assert ARMS_ID in err
     assert "still running" in err
+    assert "same --name" in err and "automatically generated" in err and "--resume" not in err
+    assert "Cancel: curl" in err and r"\nbatch" not in err
+    assert _run_cli(tmp_path, monkeypatch, args) == 2
+    assert len(fake_http.create_posts) == 1
     # batch.json is on disk even though the run never finished.
     assert (tmp_path / ".pinbench" / "runs" / "stuck" / "batch.json").exists()
 
@@ -751,14 +786,63 @@ def test_sibling_batch_cannot_replay_the_first_runs_answers(tmp_path, monkeypatc
     assert len(fake_http.create_posts) == 2 and (run_dir / "batch.json").read_bytes() == receipt
 
 
-def test_uncertain_arm_create_keeps_the_prefix_and_blocks_same_name(tmp_path, monkeypatch, fake_http, no_sleep):
+@pytest.mark.parametrize("refusal", ["offline", 400, 401, 403, 404, 413, 422, 429])
+def test_refused_first_create_releases_name(tmp_path, monkeypatch, fake_http, no_sleep, refusal):
+    args = ["run", str(_write_suite(tmp_path, n=1)), "--incumbent", "claude-sonnet-5-5",
+            "--candidate", "claude-haiku-5-5", "--cap", "5", "--prices", str(_write_prices(tmp_path)),
+            "--batch", "--name", "retry"]
+    receipt = tmp_path / ".pinbench" / "runs" / "retry" / "batch.json"
+    attempts = []
+
+    def reject(req, timeout):
+        attempts.append(req)
+        raise urllib.error.HTTPError(req.full_url, refusal, "refused", {}, io.BytesIO(b"{}"))
+
+    with monkeypatch.context() as m:
+        if refusal == "offline":
+            m.setenv("PINBENCH_NO_NETWORK", "1")
+        m.setattr(anthropic_provider.urllib.request, "urlopen", reject)
+        assert _run_cli(tmp_path, monkeypatch, args) == 1
+    assert len(attempts) == (0 if refusal == "offline" else 1)
+    assert not receipt.exists()
+
+    fake_http.create_responses = [_batch_obj(ARMS_ID, "in_progress", {"processing": 2})]
+    fake_http.status_sequences[ARMS_ID] = [_batch_obj(ARMS_ID, "ended", {"succeeded": 2})]
+    fake_http.results[ARMS_ID] = "\n".join([
+        _succeeded_line("0000-incumbent", "inc-0"), _succeeded_line("0000-candidate", "cand-0"),
+    ])
+    assert _run_cli(tmp_path, monkeypatch, args) == 0
+    assert len(fake_http.create_posts) == 1
+    assert json.loads(receipt.read_text())["arms"]["id"] == ARMS_ID
+
+
+def test_refusal_preserves_a_replaced_receipt(tmp_path, monkeypatch, fake_http):
+    receipt = tmp_path / ".pinbench" / "runs" / "other" / "batch.json"
+
+    def reject(requests, api_key):
+        saved = json.loads(receipt.read_text())
+        saved["run_nonce"] = "different"
+        receipt.write_text(json.dumps(saved))
+        raise anthropic_provider.BatchError("refused", status=401)
+
+    monkeypatch.setattr(anthropic_provider, "create_batch", reject)
+    args = ["run", str(_write_suite(tmp_path, n=1)), "--incumbent", "claude-sonnet-5-5",
+            "--candidate", "claude-haiku-5-5", "--cap", "5", "--prices", str(_write_prices(tmp_path)),
+            "--batch", "--name", "other"]
+    assert _run_cli(tmp_path, monkeypatch, args) == 1
+    assert json.loads(receipt.read_text())["run_nonce"] == "different"
+    assert _run_cli(tmp_path, monkeypatch, args) == 2
+
+
+@pytest.mark.parametrize("status", [None, 408, 503, 529])
+def test_uncertain_arm_create_keeps_the_prefix_and_blocks_same_name(tmp_path, monkeypatch, fake_http, no_sleep, status):
     receipt = tmp_path / ".pinbench" / "runs" / "uncertain" / "batch.json"
     posted = []
 
     def lost_response(requests, api_key):
         posted.append(requests)
         assert all(r["custom_id"].startswith(json.loads(receipt.read_text())["run_nonce"] + "-") for r in requests)
-        raise anthropic_provider.BatchError("connection dropped after submit")
+        raise anthropic_provider.BatchError("outcome unknown", status=status)
 
     monkeypatch.setattr(anthropic_provider, "create_batch", lost_response)
     args = ["run", str(_write_suite(tmp_path, n=1)), "--incumbent", "claude-sonnet-5-5",

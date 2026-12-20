@@ -749,6 +749,14 @@ def _refuse_lock(why):
     raise PlanRefused(why)
 
 
+def _require_new_run(state_dir, run_name):
+    run_dir = Path(state_dir) / "runs" / run_name
+    if (run_dir / "run.json").exists():
+        raise PlanRefused(f"run '{run_name}' already exists; pass --resume {run_name} to continue it, or choose another --name")
+    if (run_dir / "batch.json").exists():
+        raise PlanRefused(f"run '{run_name}' already has batch.json; check the batch before choosing another --name")
+
+
 def _run(
     suite, incumbent_id, candidate_id, prices, cap_usd, limit=None, name=None, state_dir=".pinbench",
     suite_path=None, allow_self_judge=False, effective_config=None,
@@ -798,11 +806,7 @@ def _run(
         prior = _load_resumable(state_dir, resume)
     else:
         run_name = name or _default_run_name(suite, state_dir)
-        run_dir = Path(state_dir) / "runs" / run_name
-        if (run_dir / "run.json").exists():
-            raise PlanRefused(f"run '{run_name}' already exists; pass --resume {run_name} to continue it, or choose another --name")
-        if (run_dir / "batch.json").exists():
-            raise PlanRefused(f"run '{run_name}' already has batch.json; check the batch before choosing another --name")
+        _require_new_run(state_dir, run_name)
 
     plan_result = plan(
         suite, incumbent_id, candidate_id, prices, cap_usd=cap_usd, limit=limit, state_dir=state_dir,
@@ -816,6 +820,9 @@ def _run(
     _check_api_keys(None if reuse_incumbent is not None else incumbent_id, candidate_id, plan_result.judge_id)
 
     _stack.enter_context(resume_mod.RunLock(Path(state_dir) / "runs" / run_name, _refuse_lock))
+    if not resume:
+        # Another caller may have written a receipt while this run was planning.
+        _require_new_run(state_dir, run_name)
 
     if batch:
         from . import batch as batch_mod  # local import: batch.py imports this module at load time

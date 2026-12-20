@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -87,7 +88,23 @@ def build_judge_requests(pending, suite, judge_id, judge_price, *, run_nonce):
     return requests
 
 
-def wait_for_batch(get_batch_fn, batch_id, poll_interval_s, max_wait_s, sleep_fn, print_fn):
+def _still_running(batch_id, *, after="", resume_name=None):
+    if resume_name is None:
+        hint = (
+            "The same --name is refused. A different or automatically generated name "
+            "starts a new run and may cost you again."
+        )
+    else:
+        hint = f"Continue with the same command plus --resume {resume_name} to collect this batch without submitting another."
+    return (
+        f"batch {batch_id} is still running{after} (results kept 29 days). "
+        f"Cancel: curl -X POST https://api.anthropic.com/v1/messages/batches/{batch_id}/cancel "
+        '-H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01". '
+        + hint
+    )
+
+
+def wait_for_batch(get_batch_fn, batch_id, poll_interval_s, max_wait_s, sleep_fn, print_fn, *, resume_name=None):
     """Poll `get_batch_fn()` (a zero-arg callable so tests can script a status sequence)
     until `processing_status == "ended"`. Prints one progress line per poll. Raises
     MaxWaitExceeded, never cancels, past `max_wait_s` elapsed. Returns (batch_obj, polls).
@@ -110,12 +127,7 @@ def wait_for_batch(get_batch_fn, batch_id, poll_interval_s, max_wait_s, sleep_fn
         if batch_obj.get("processing_status") == "ended":
             return batch_obj, polls
         if elapsed >= max_wait_s:
-            raise MaxWaitExceeded(
-                f"batch {batch_id} is still running after {max_wait_s}s (results kept 29 days). "
-                f"Cancel: curl -X POST https://api.anthropic.com/v1/messages/batches/{batch_id}/cancel "
-                "-H \"x-api-key: $ANTHROPIC_API_KEY\" -H \"anthropic-version: 2023-06-01\". "
-                "Re-running the same command re-submits (and pays again)."
-            )
+            raise MaxWaitExceeded(_still_running(batch_id, after=f" after {max_wait_s}s", resume_name=resume_name))
         sleep_fn(poll_interval_s)
         elapsed += poll_interval_s
 
@@ -179,9 +191,9 @@ def run_batch(
 
     Raises whatever `providers.anthropic.create_batch`/`get_batch`/`fetch_results` raise
     (BatchError on a non-2xx response), or `MaxWaitExceeded` if a batch never reaches
-    processing_status == "ended" within `max_wait_s`. In both cases nothing further is
-    written here; `batch.json` (written right after the arm batch is created, before the
-    first poll) is the only record on disk of what was submitted.
+    processing_status == "ended" within `max_wait_s`. Before the first create, `batch.json`
+    records the run nonce and a null arm id. We remove that provisional receipt only
+    on a known refusal. An uncertain create keeps it. Returned ids are saved before polling.
     """
     import datetime as _dt
     import os
@@ -223,7 +235,17 @@ def run_batch(
 
     batch_state = {"run_name": run_name, "run_nonce": run_nonce, "arms": {"id": None}, "judge": None}
     _write_batch_json(run_dir, batch_state)
-    arm_batch_obj = anthropic_mod.create_batch(requests, api_key)
+    try:
+        arm_batch_obj = anthropic_mod.create_batch(requests, api_key)
+    except (anthropic_mod.NoNetwork, anthropic_mod.BatchError) as exc:
+        # Only the first create can leave us with no work to protect. A null id
+        # alone proves nothing: a successful response may have been lost.
+        if isinstance(exc, anthropic_mod.NoNetwork) or exc.status in (400, 401, 403, 404, 413, 422, 429):
+            receipt = run_dir / "batch.json"
+            with suppress(OSError, ValueError):  # preserve the original error and leave unreadable receipts alone
+                if json.loads(receipt.read_text()) == batch_state:
+                    receipt.unlink()
+        raise
     arm_batch_id = arm_batch_obj["id"]
     print_fn(f"submitted batch {arm_batch_id} ({len(requests)} requests)")
 
@@ -235,13 +257,7 @@ def run_batch(
             lambda: anthropic_mod.get_batch(arm_batch_id, api_key), arm_batch_id, poll_interval_s, max_wait_s, sleep_fn, print_fn,
         )
     except KeyboardInterrupt:
-        print(
-            f"\nbatch {arm_batch_id} is still running (results kept 29 days). "
-            f"Cancel: curl -X POST https://api.anthropic.com/v1/messages/batches/{arm_batch_id}/cancel "
-            "-H \"x-api-key: $ANTHROPIC_API_KEY\" -H \"anthropic-version: 2023-06-01\". "
-            "Re-running the same command re-submits (and pays again).",
-            file=sys.stderr,
-        )
+        print("\n" + _still_running(arm_batch_id), file=sys.stderr)
         raise
     print_fn("")  # end the \r progress line
 
@@ -321,13 +337,7 @@ def run_batch(
                     lambda: anthropic_mod.get_batch(judge_batch_id, api_key), judge_batch_id, poll_interval_s, max_wait_s, sleep_fn, print_fn,
                 )
             except KeyboardInterrupt:
-                print(
-                    f"\nbatch {judge_batch_id} is still running (results kept 29 days). "
-                    f"Cancel: curl -X POST https://api.anthropic.com/v1/messages/batches/{judge_batch_id}/cancel "
-                    "-H \"x-api-key: $ANTHROPIC_API_KEY\" -H \"anthropic-version: 2023-06-01\". "
-                    "Re-running the same command re-submits (and pays again).",
-                    file=sys.stderr,
-                )
+                print("\n" + _still_running(judge_batch_id), file=sys.stderr)
                 raise
             print_fn("")
 
@@ -625,7 +635,7 @@ def run_judge_batch(
     try:
         final, polls = wait_for_batch(
             lambda: with_retry(lambda: anthropic_mod.get_batch(batch_id, api_key), sleep_fn, rand_fn),
-            batch_id, poll_interval_s, max_wait_s, sleep_fn, print_fn,
+            batch_id, poll_interval_s, max_wait_s, sleep_fn, print_fn, resume_name=run_name,
         )
     except MaxWaitExceeded as exc:
         print_fn("")
@@ -635,13 +645,7 @@ def run_judge_batch(
     except (BatchRetriesExhausted, anthropic_mod.BatchError, BatchIdentityError) as exc:
         _unresolved("poll_failed", f"not judged: polling judge batch {batch_id} failed: {exc}", exc, batch_id)
     except KeyboardInterrupt:
-        print(
-            f"\nbatch {batch_id} is still running (results kept 29 days). "
-            f"Cancel: curl -X POST https://api.anthropic.com/v1/messages/batches/{batch_id}/cancel "
-            "-H \"x-api-key: $ANTHROPIC_API_KEY\" -H \"anthropic-version: 2023-06-01\". "
-            f"Continue with the same command plus --resume {run_name}: it collects this batch and never submits another.",
-            file=sys.stderr,
-        )
+        print("\n" + _still_running(batch_id, resume_name=run_name), file=sys.stderr)
         raise
     print_fn("")
 

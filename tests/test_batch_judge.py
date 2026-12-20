@@ -332,7 +332,8 @@ def test_timeout_leaves_unjudged_records_and_incomplete_verdict(tmp_path, monkey
     assert run["items"][0]["candidate"]["output"] == "echo:Q0?"
     assert fake_http.cancel_posts == []  # left running, never canceled
     assert json.loads((tmp_path / ".pinbench" / "runs" / "bj" / "batch.json").read_text())["judge"]["id"] == JUDGE_BATCH
-    capsys.readouterr()
+    err = capsys.readouterr().err
+    assert "--resume bj" in err and "re-submits" not in err
     _run_cli(tmp_path, monkeypatch, ["report", "bj", "--state", str(tmp_path / ".pinbench")])
     report = capsys.readouterr().out
     assert "INCOMPLETE" in report and "judge spend is a reserved estimate" in report
