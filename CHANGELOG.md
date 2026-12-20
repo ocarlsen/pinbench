@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Simultaneous starts and stale lock takeovers now claim one writer per run name.
+A resume re-reads its checkpoint under the lock. A refused first batch create
+no longer leaves an empty run directory behind.
+
 New `--batch` and `--batch-judge` runs prefix request ids with a per-run `run_nonce`.
 Collection rejects a mismatched poll id, unexpected or duplicate result ids, and empty
 results. Existing judge batches keep their original ids on resume.

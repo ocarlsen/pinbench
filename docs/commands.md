@@ -113,6 +113,9 @@ Refusals and warnings:
   If the outcome is unclear (for example a timeout or a 5xx), keep the receipt.
   Even a null id can mean the batch exists. Check the Anthropic console before
   starting another run. A later failure never clears a submitted arm batch's id.
+- One local writer may hold a run name at a time. Only PID file changes are serialized
+  across names. Runs with different names can still make calls in parallel. This guard
+  is local to the machine. A resumed run checks its checkpoint again after taking the lock.
 - With `--batch` the cap is enforced before submission only: a Message Batch is one request
   for every item, so there is no per-call point left to stop mid-run. If actual spend still
   ends up over the cap once results come back (the pre-run estimate is a ceiling, not every

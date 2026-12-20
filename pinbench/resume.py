@@ -9,6 +9,7 @@ Everything tunable about the 429 policy lives in this file. Tests inject `sleep_
 
 from __future__ import annotations
 
+from contextlib import contextmanager, suppress
 import os
 import signal
 import sys
@@ -151,6 +152,31 @@ def exit_code_for_signal(name) -> int:
     return 128 + int(getattr(signal.Signals, name))
 
 
+@contextmanager
+def _changing_locks(parent):
+    """Serialize only PID file changes, never planning, provider calls or polling.
+
+    Guard a stable parent, not the PID file that can disappear during stale
+    takeover. Closing the descriptor releases the guard even after a crash.
+    """
+    os.makedirs(parent, exist_ok=True)
+    if os.name == "nt":
+        import msvcrt
+        # Windows cannot lock a directory. All writers lock the same byte.
+        with open(os.path.join(parent, ".run-locks"), "a+b") as guard:
+            guard.seek(0)
+            msvcrt.locking(guard.fileno(), msvcrt.LK_LOCK, 1)
+            yield
+    else:
+        import fcntl
+        fd = os.open(parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
 class RunLock:
     """runs/NAME/run.lock holding this process's pid. A live pid refuses (two processes would
     overwrite each other's checkpoints); a dead pid is a stale lock and is taken over with a
@@ -158,12 +184,25 @@ class RunLock:
     cross-machine lock."""
 
     def __init__(self, run_dir, refuse):
-        self.path = os.path.join(str(run_dir), "run.lock")
+        self._dir = os.path.abspath(run_dir)
+        self.path = os.path.join(self._dir, "run.lock")
         self._refuse = refuse
-        self._held = False
+        self._held = None
 
     @staticmethod
     def _alive(pid):
+        if os.name == "nt":
+            # os.kill(pid, 0) would terminate a Windows process. Only wait
+            # with a zero timeout, treating access denied as a live owner.
+            import _winapi
+            try:
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            except OSError as exc:
+                return exc.winerror != 87  # ERROR_INVALID_PARAMETER: no such pid
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -173,24 +212,38 @@ class RunLock:
         return True
 
     def __enter__(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        if os.path.exists(self.path):
+        with _changing_locks(os.path.dirname(self._dir)):
             try:
-                pid = int(open(self.path).read().strip())
-            except ValueError:
-                pid = None
-            if pid is not None and pid != os.getpid() and self._alive(pid):
-                self._refuse(f"run is locked by live process {pid} ({self.path})")
-            print(f"warning: taking over a stale run lock ({self.path}, pid {pid})", file=sys.stderr)
-        with open(self.path, "w") as f:
-            f.write(str(os.getpid()))
-        self._held = True
+                os.mkdir(self._dir)
+                self._created = True
+            except FileExistsError:
+                self._created = False
+            if os.path.exists(self.path):
+                with open(self.path) as f:
+                    try:
+                        pid = int(f.read().strip())
+                    except ValueError:
+                        pid = None
+                if pid and pid > 0 and (pid == os.getpid() or self._alive(pid)):
+                    self._refuse(f"run is locked by live process {pid} ({self.path})")
+                print(f"warning: taking over a stale run lock ({self.path}, pid {pid})", file=sys.stderr)
+                os.remove(self.path)
+            try:
+                with open(self.path, "x") as f:
+                    f.write(str(os.getpid()))
+                    self._held = os.fstat(f.fileno())
+            except FileExistsError:
+                self._refuse(f"run is locked ({self.path})")
         return self
 
     def __exit__(self, *exc):
-        if self._held:
-            try:
+        if self._held is not None:
+            held, self._held = self._held, None
+            with suppress(OSError), _changing_locks(os.path.dirname(self._dir)):
+                with open(self.path, "rb") as f:
+                    if not os.path.samestat(held, os.fstat(f.fileno())) or f.read() != str(os.getpid()).encode():
+                        return False
                 os.remove(self.path)
-            except OSError:
-                pass
+                if self._created:
+                    os.rmdir(self._dir)  # only if empty, e.g. after a refused first create
         return False
