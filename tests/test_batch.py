@@ -805,6 +805,7 @@ def test_refused_first_create_releases_name(tmp_path, monkeypatch, fake_http, no
         assert _run_cli(tmp_path, monkeypatch, args) == 1
     assert len(attempts) == (0 if refusal == "offline" else 1)
     assert not receipt.exists()
+    assert not receipt.parent.exists()
 
     fake_http.create_responses = [_batch_obj(ARMS_ID, "in_progress", {"processing": 2})]
     fake_http.status_sequences[ARMS_ID] = [_batch_obj(ARMS_ID, "ended", {"succeeded": 2})]
@@ -814,6 +815,32 @@ def test_refused_first_create_releases_name(tmp_path, monkeypatch, fake_http, no
     assert _run_cli(tmp_path, monkeypatch, args) == 0
     assert len(fake_http.create_posts) == 1
     assert json.loads(receipt.read_text())["arms"]["id"] == ARMS_ID
+
+
+def test_refused_judge_create_keeps_the_paid_arm_id(tmp_path, monkeypatch, fake_http, no_sleep):
+    args = ["run", str(_write_suite(tmp_path, n=1, judge=True)), "--incumbent", "claude-sonnet-5-5",
+            "--candidate", "claude-haiku-5-5", "--cap", "5", "--prices", str(_write_prices(tmp_path)),
+            "--batch", "--name", "paid"]
+    fake_http.create_responses = [_batch_obj(ARMS_ID, "in_progress", {"processing": 2})]
+    fake_http.status_sequences[ARMS_ID] = [_batch_obj(ARMS_ID, "ended", {"succeeded": 2})]
+    fake_http.results[ARMS_ID] = "\n".join([
+        _succeeded_line("0000-incumbent", "inc"), _succeeded_line("0000-candidate", "cand"),
+    ])
+    receipt = tmp_path / ".pinbench" / "runs" / "paid" / "batch.json"
+    rejected = []
+
+    def reject_judge(req, timeout):
+        if req.get_method() == "POST" and fake_http.create_posts:
+            rejected.append(receipt.read_bytes())
+            raise urllib.error.HTTPError(req.full_url, 401, "refused", {}, io.BytesIO(b"{}"))
+        return fake_http.urlopen(req, timeout)
+
+    monkeypatch.setattr(anthropic_provider.urllib.request, "urlopen", reject_judge)
+    assert _run_cli(tmp_path, monkeypatch, args) == 1
+    assert rejected == [receipt.read_bytes()]
+    assert json.loads(receipt.read_text())["arms"]["id"] == ARMS_ID
+    assert _run_cli(tmp_path, monkeypatch, args) == 2
+    assert len(rejected) == 1
 
 
 def test_refusal_preserves_a_replaced_receipt(tmp_path, monkeypatch, fake_http):

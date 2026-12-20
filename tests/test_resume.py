@@ -782,6 +782,72 @@ def test_run_lock_refuses_a_live_pid_and_takes_over_a_stale_one(tmp_path, script
     assert not (run_dir / "run.lock").exists()  # removed on exit
 
 
+def test_lock_claim_does_not_truncate_a_late_owner(tmp_path, monkeypatch):
+    """A peer claims the name just before our first write."""
+    lock = tmp_path / "run.lock"
+    original = open
+    owner = str(os.getppid())
+
+    def peer_first(path, mode="r", *args, **kw):
+        if str(path) == str(lock) and mode in ("x", "w") and not lock.exists():
+            lock.write_text(owner)
+        return original(path, mode, *args, **kw)
+
+    monkeypatch.setattr(resume_mod, "open", peer_first, raising=False)
+    with pytest.raises(runner_mod.PlanRefused, match="locked"):
+        with resume_mod.RunLock(tmp_path, runner_mod._refuse_lock):
+            pytest.fail("both writers entered")
+    assert lock.read_text() == owner
+
+
+def test_run_lock_refuses_a_second_writer_in_this_process(tmp_path):
+    path = tmp_path / "job"
+    with resume_mod.RunLock(path, runner_mod._refuse_lock):
+        with pytest.raises(runner_mod.PlanRefused, match="locked by live process"):
+            with resume_mod.RunLock(path, runner_mod._refuse_lock):
+                pytest.fail("second writer entered")
+        assert (path / "run.lock").read_text() == str(os.getpid())
+        (path / "keep").write_text("unrelated")
+    assert (path / "keep").read_text() == "unrelated"
+    assert not (path / "run.lock").exists()
+
+
+@pytest.mark.parametrize("new_file", [True, False])
+def test_run_lock_keeps_a_replacement_and_unrelated_files(tmp_path, new_file):
+    path = tmp_path / "run.lock"
+    notes = tmp_path / "notes"
+    with resume_mod.RunLock(tmp_path, runner_mod._refuse_lock):
+        notes.write_text("keep")
+        if new_file:
+            owner = str(os.getpid())
+            other = tmp_path / "other"
+            other.write_text(owner)
+            other.replace(path)
+        else:
+            owner = str(os.getppid())
+            path.write_text(owner)
+    assert path.read_text() == owner
+    assert notes.read_text() == "keep"
+
+
+def test_resume_rechecks_a_run_completed_during_planning(tmp_path, monkeypatch, script):
+    env = Env(tmp_path, n=2, judge=False)
+    _crashed_run(env, script, crash_on="Q1?")
+    path = tmp_path / ".pinbench" / "runs" / "r" / "run.json"
+    complete = dict(env.load(), status="complete")
+    acquire = resume_mod.RunLock.__enter__
+
+    def finished(lock):
+        path.write_text(json.dumps(complete))
+        return acquire(lock)
+
+    monkeypatch.setattr(resume_mod.RunLock, "__enter__", finished)
+    with pytest.raises(runner_mod.PlanRefused, match="complete"):
+        env.run(resume="r")
+    assert script.arm_calls == []
+    assert env.load() == complete
+
+
 def test_run_json_is_fsynced_before_the_replace(tmp_path, monkeypatch):
     synced = []
     monkeypatch.setattr(runner_mod.os, "fsync", lambda fd: synced.append(fd))

@@ -822,8 +822,10 @@ def _run(
     _check_api_keys(None if reuse_incumbent is not None else incumbent_id, candidate_id, plan_result.judge_id)
 
     _stack.enter_context(resume_mod.RunLock(Path(state_dir) / "runs" / run_name, _refuse_lock))
-    if not resume:
-        # Another caller may have written a receipt while this run was planning.
+    # A peer may have checkpointed or completed this run while we planned.
+    if resume:
+        prior = _load_resumable(state_dir, resume)
+    else:
         _require_new_run(state_dir, run_name)
 
     if batch:
