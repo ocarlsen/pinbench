@@ -58,5 +58,6 @@ What pinbench does not do, and the model-specific behavior it leaves to the regi
   `expired`s, so the default `--max-wait` is 86400 seconds (riding to that expiry rather than
   failing fast and leaving a half-finished wait to re-fetch by hand). Results are kept 29 days.
   There is no `--resume-batch`: if `--max-wait` or Ctrl-C ends `run --batch` early, the batch
-  itself is left running (never canceled) and its ids are on disk in `batch.json`, but
-  re-running the same command re-submits the work from scratch (and pays again).
+  keeps running and its ids stay in `batch.json`. The same `--name` is refused.
+  A different name or no `--name` starts a fresh run and may cost you again.
+  For `--batch-judge`, use `--resume NAME` to collect the existing judge batch.

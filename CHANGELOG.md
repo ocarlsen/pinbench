@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+New `--batch` and `--batch-judge` runs prefix request ids with a per-run `run_nonce`.
+Collection rejects a mismatched poll id, unexpected or duplicate result ids, and empty
+results. Existing judge batches keep their original ids on resume.
+
+A fresh `run` checks for `run.json` and `batch.json` again after taking the run lock,
+so it refuses a name claimed while it was planning. An uncertain first `--batch` create
+still protects the name, even without an id. A local network guard or a known refusal
+such as HTTP 401 now releases it. Timeout and interrupt messages distinguish starting
+over from collecting a judge batch with `--resume`.
+
 `run --reuse-incumbent` now refuses a `--batch-judge` source whose judge batch did not finish
 (`judge_batch.status` other than `ended` or `nothing_to_judge`, such as `timed_out` or `poll_failed`).
 Such a run is not marked `stopped_early`, so it was accepted with only a carried-errors warning: its
@@ -152,7 +162,8 @@ after the fact since the money is already spent. `latency_ms` is `null` on every
 `--max-wait` is 86400 seconds, riding to the vendor's own 24-hour expiry rather than failing
 fast on a batch that is usually about to finish anyway ("most batches completing within 1
 hour"). No `--resume-batch`: a batch left running past `--max-wait` or Ctrl-C keeps its ids in
-the run's `batch.json`, but re-running the same command re-submits (and pays again).
+the run's `batch.json`. The same `--name` is refused. With a new or automatically generated name,
+the work starts over and can cost you again.
 
 `scripts/judge_control.py` and `examples/controls/summaries-facts-controls.yaml`: a negative
 control for a judge suite. One deliberately bad summary per item (one fact kept, one wrong, one
