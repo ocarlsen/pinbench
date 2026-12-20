@@ -420,6 +420,20 @@ def test_reuse_refuses_bad_recorded_judge_batch_multiplier(tmp_path, monkeypatch
         runner_mod.plan(suite, "claude-sonnet-5-5", "claude-haiku-5-5", prices, state_dir=tmp_path / ".pinbench", reuse_incumbent="src")
 
 
+def test_reuse_refuses_a_source_whose_judge_batch_did_not_finish(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep, capsys):
+    fake_http.create_responses.append(_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4}))
+    fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4})]
+    suite_path = _suite_file(tmp_path)
+    args = _args(suite_path, _prices_file(tmp_path), "--batch-judge", "--poll-interval", "1", "--max-wait", "1", name="src")
+    assert _run_cli(tmp_path, monkeypatch, args) == 5
+    src = json.loads((tmp_path / ".pinbench" / "runs" / "src" / "run.json").read_text())
+    assert src["stopped_early"] is False and src["judge_batch"]["status"] == "timed_out"
+    suite = suite_mod.load(suite_path)
+    prices = prices_mod.load(tmp_path / "prices.yaml")
+    with pytest.raises(runner_mod.PlanRefused, match="judge batch did not finish \\(status 'timed_out'\\)"):
+        runner_mod.plan(suite, "claude-sonnet-5-5", "claude-haiku-5-5", prices, state_dir=tmp_path / ".pinbench", reuse_incumbent="src")
+
+
 # --- the judge-batch metering site passes its own estimate to actual_call_cost -------------
 
 def test_judge_batch_site_meters_the_judge_estimate(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):

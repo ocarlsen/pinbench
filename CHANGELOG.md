@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+`run --reuse-incumbent` now refuses a `--batch-judge` source whose judge batch did not finish
+(`judge_batch.status` other than `ended` or `nothing_to_judge`, such as `timed_out` or `poll_failed`).
+Such a run is not marked `stopped_early`, so it was accepted with only a carried-errors warning: its
+incumbent slots read "not judged" and their judge `cost_usd` was a reserved-estimate placeholder,
+which the reuse then rescaled and recorded as an ordinary cost. Resuming the source collects its
+batch, and the finished run can then be reused. A source whose batch ended with judge errors is
+still accepted with the warning.
+
 `examples/prices.yaml`: `gemini-4-argon` is retired. Google redirects it to `gemini-4-carbon` from
 2026-12-15 (Google AI Studio deprecation notice, "Gemini 4 Argon redirects to Gemini 4 Carbon
 Dec 15"), so a run pinned to Argon would measure Carbon under Argon's name. A run that names it now
