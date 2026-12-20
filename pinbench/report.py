@@ -274,6 +274,8 @@ def _batch_line(run: dict) -> Optional[str]:
         text = f"judge: batched (id {judge_batch.get('id')})"
         if judge_batch.get("status") not in ("ended", "nothing_to_judge"):
             text += f", {judge_batch.get('status')}: not every judge call has a result"
+        if judge_batch.get("spend_basis") == "reserved_estimate":
+            text += ", judge spend is a reserved estimate"
         return text
     arms = batch.get("arms") or {}
     arm_counts = arms.get("request_counts") or {}

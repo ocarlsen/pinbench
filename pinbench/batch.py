@@ -542,7 +542,11 @@ def run_judge_batch(
         persist(state, 0.0, False)
         return 0.0, False
 
-    total_est = sum(cost_mod.estimate_judge_call_cost(suite, item, judge_price) for (_, item, _, _) in pending)
+    estimates = {
+        (index, arm): cost_mod.estimate_judge_call_cost(suite, item, judge_price)
+        for index, item, arm, _ in pending
+    }
+    total_est = sum(estimates.values())
     state["reserved_usd"] = total_est
     if attach_id is None and not meter.check(total_est):
         # arms spend + the whole judge batch estimate would pass the cap, and a batch cannot
@@ -556,13 +560,18 @@ def run_judge_batch(
     custom_ids = [r["custom_id"] for r in requests]
     persist(state, 0.0, False)  # arms are on disk before anything is submitted
 
-    def _unresolved(status, note, exc, batch_id=None):
-        """A batch whose outcome or spend is unknown: keep the arms, mark the slots not
-        judged, record the reserved estimate as the judge spend (it may still bill), raise."""
+    def _persist_reserved(status, note):
+        # Attribute the same reserve as the run total, only to the calls in this batch.
+        # On resume these placeholders are replaced, never added to the returned usage.
         state["status"] = status
         state["spend_basis"] = "reserved_estimate"
         _mark(note)
+        for (index, arm), estimate in estimates.items():
+            slots[(index, arm)][arm]["cost_usd"] = estimate
         persist(state, total_est, False)
+
+    def _unresolved(status, note, exc, batch_id=None):
+        _persist_reserved(status, note)
         if batch_id is None:
             # no id to record, but batch.json still says a batch may exist
             _write_batch_json(Path(run_dir), {"run_name": run_name, "arms": None, "judge": {"id": None, "status": status}})
@@ -594,10 +603,7 @@ def run_judge_batch(
     except MaxWaitExceeded as exc:
         print_fn("")
         print(f"warning: {exc}", file=sys.stderr)
-        state["status"] = "timed_out"
-        state["spend_basis"] = "reserved_estimate"
-        _mark(f"not judged: judge batch {batch_id} still running after {max_wait_s}s")
-        persist(state, total_est, False)
+        _persist_reserved("timed_out", f"not judged: judge batch {batch_id} still running after {max_wait_s}s")
         return total_est, False
     except (BatchRetriesExhausted, anthropic_mod.BatchError) as exc:
         _unresolved("poll_failed", f"not judged: polling judge batch {batch_id} failed: {exc}", exc, batch_id)
@@ -624,7 +630,7 @@ def run_judge_batch(
         cid = custom_id(index, f"judge-{arm}")
         reply, rtype = results[cid]
         outcome = judge_mod.interpret_reply(reply, item, suite)
-        est = cost_mod.estimate_judge_call_cost(suite, item, judge_price)
+        est = estimates[(index, arm)]
         cost_usd = meter.charge(cost_mod.actual_call_cost(reply, judge_price, est), est)
         spent_judge += cost_usd
         slots[(index, arm)][arm] = judge_mod._outcome_record(outcome, cost_usd)
