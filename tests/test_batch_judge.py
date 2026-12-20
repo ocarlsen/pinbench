@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import urllib.error
 
 import pytest
 import yaml
 
 from test_batch import (  # noqa: F401 - the fixtures must be importable to be used
-    FakeBatchHTTP, _FakeResponse, _batch_obj, _run_cli, _succeeded_line, _write_prices, _write_suite,
+    NONCE, wire, FakeBatchHTTP, _FakeResponse, _batch_obj, _run_cli, _succeeded_line, _write_prices, _write_suite,
     fake_http, no_sleep,
 )
 
@@ -157,7 +158,7 @@ def test_sync_gemini_arms_with_batched_judge(tmp_path, monkeypatch, fake_http, g
     # exactly one POST, four judge requests, none for an arm
     assert len(fake_http.create_posts) == 1
     ids = sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"])
-    assert ids == ["0000-judge-candidate", "0000-judge-incumbent", "0001-judge-candidate", "0001-judge-incumbent"]
+    assert ids == [wire("0000-judge-candidate"), wire("0000-judge-incumbent"), wire("0001-judge-candidate"), wire("0001-judge-incumbent")]
     assert {r["params"]["model"] for r in fake_http.create_posts[0]["requests"]} == {JUDGE}
 
     run = _load(tmp_path)
@@ -172,6 +173,7 @@ def test_sync_gemini_arms_with_batched_judge(tmp_path, monkeypatch, fake_http, g
     inc = run["items"][0]["incumbent"]
     assert inc["cost_usd"] == pytest.approx(inc["input_tokens"] * 2.0 / 1e6 + inc["output_tokens"] * 10.0 / 1e6)
     batch_json = json.loads((tmp_path / ".pinbench" / "runs" / "bj" / "batch.json").read_text())
+    assert run["judge_batch"]["run_nonce"] == batch_json["run_nonce"] == NONCE
     assert batch_json["judge"] == {"id": JUDGE_BATCH}
 
     capsys.readouterr()
@@ -201,7 +203,7 @@ def test_judge_bodies_byte_identical_to_sync(tmp_path, monkeypatch, fake_http, g
     for i, item in enumerate(suite.items):
         for arm, model in (("incumbent", "claude-sonnet-5-5"), ("candidate", GEMINI)):
             answer = f"answer {i} {arm}"
-            answers[batch_mod.custom_id(i, f"judge-{arm}")] = (item, answer)
+            answers[wire(f"{i:04d}-judge-{arm}")] = (item, answer)
             gemini_env.set_reply(model, item.input, providers.Reply(
                 output=answer, input_tokens=10, output_tokens=5, latency_ms=1, stop_reason="end_turn",
             ))
@@ -242,7 +244,7 @@ def test_skipped_arms_are_recorded_not_sent(tmp_path, monkeypatch, fake_http, ge
     ])
     assert _run_cli(tmp_path, monkeypatch, _args(_suite_file(tmp_path), _prices_file(tmp_path), "--batch-judge")) == 0
     sent = sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"])
-    assert sent == ["0000-judge-incumbent", "0001-judge-candidate"]
+    assert sent == [wire("0000-judge-incumbent"), wire("0001-judge-candidate")]
     run = _load(tmp_path)
     assert run["items"][0]["judge"]["candidate"]["skipped"] == "skipped: arm output truncated"
     assert run["items"][1]["judge"]["incumbent"]["skipped"] == "skipped: arm error"
@@ -286,11 +288,14 @@ def test_arms_persisted_before_submit(tmp_path, monkeypatch, fake_http, gemini_e
     def spying_urlopen(req, timeout=None):
         if req.get_method() == "POST" and req.full_url.endswith("/v1/messages/batches"):
             seen["run"] = _load(tmp_path)
+            seen["ids"] = [r["custom_id"] for r in json.loads(req.data)["requests"]]
         return inner(req, timeout)
 
     monkeypatch.setattr(anthropic_provider.urllib.request, "urlopen", spying_urlopen)
     assert _run_cli(tmp_path, monkeypatch, _args(_suite_file(tmp_path), _prices_file(tmp_path), "--batch-judge")) == 0
     before = seen["run"]
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", cid) for cid in seen["ids"])
+    assert all(cid.startswith(before["judge_batch"]["run_nonce"] + "-") for cid in seen["ids"])
     assert [i["incumbent"]["output"] for i in before["items"]] == ["echo:Q0?", "echo:Q1?"]
     assert [i["candidate"]["output"] for i in before["items"]] == ["echo:Q0?", "echo:Q1?"]
     assert before["judge_batch"]["status"] == "pending"
@@ -378,7 +383,7 @@ def _source_then_reuse(tmp_path, monkeypatch, fake_http):
 def test_reuse_incumbent_batches_only_candidate_judge_calls(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
     assert _source_then_reuse(tmp_path, monkeypatch, fake_http) == 0
     sent = sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"])
-    assert sent == ["0000-judge-candidate", "0001-judge-candidate"]
+    assert sent == [wire("0000-judge-candidate"), wire("0001-judge-candidate")]
     src, new = _load(tmp_path, "src"), _load(tmp_path, "re")
     assert new["judge_batch"]["id"] == "msgbatch_judge2"
     for i in range(2):
@@ -558,6 +563,7 @@ def test_non_429_create_failure_is_never_resent(tmp_path, monkeypatch, fake_http
     assert "a batch may exist" in run["items"][0]["judge"]["incumbent"]["error"]
     assert run["items"][0]["candidate"]["output"] == "echo:Q0?"  # arms kept
     batch_json = json.loads((tmp_path / ".pinbench" / "runs" / "bj" / "batch.json").read_text())
+    assert run["judge_batch"]["run_nonce"] == batch_json["run_nonce"] == NONCE
     assert batch_json["judge"]["status"] == "submit_outcome_unknown"
     assert "Anthropic console" in capsys.readouterr().err
 
@@ -575,7 +581,7 @@ def test_429_create_is_retried_up_to_the_limit(tmp_path, monkeypatch, fake_http,
 
 def test_permanent_parse_failure_is_not_retried(tmp_path, monkeypatch, fake_http, flaky, gemini_env, no_sleep):
     _script_judge_batch(fake_http)
-    fake_http.results[JUDGE_BATCH] = json.dumps({"custom_id": "0000-judge-incumbent", "result": {"type": "weird"}})
+    fake_http.results[JUDGE_BATCH] = json.dumps({"custom_id": wire("0000-judge-incumbent"), "result": {"type": "weird"}})
     assert _run_default(tmp_path, monkeypatch) == 1
     assert flaky.results_calls == 1 and no_sleep == []
     run = _load(tmp_path)
@@ -663,7 +669,7 @@ def test_incumbent_call_keeps_the_judge_batch_reserve(tmp_path, monkeypatch, fak
     assert run["stopped_early"] is True
     assert run["judge_batch"]["status"] == "ended"
     assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == [
-        "0000-judge-candidate", "0000-judge-incumbent",
+        wire("0000-judge-candidate"), wire("0000-judge-incumbent"),
     ]
 
 
@@ -694,7 +700,7 @@ def test_arm_phase_reserves_the_judge_batch_estimate(tmp_path, monkeypatch, fake
     assert run["stopped_early"] is True
     assert run["items"][1]["candidate"] is None and run["items"][1]["incumbent"]["output"] == "ok"
     # the finished item was still judged, as one batch of its two arms
-    assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == ["0000-judge-candidate", "0000-judge-incumbent"]
+    assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == [wire("0000-judge-candidate"), wire("0000-judge-incumbent")]
     assert run["judge_batch"]["status"] == "ended" and "judge" not in run["items"][1]
 
 
@@ -750,7 +756,7 @@ def test_batch_source_reused_under_batch_judge(tmp_path, monkeypatch, fake_http,
     src, new = _load(tmp_path, "src"), _load(tmp_path, "re")
     assert src["batch"]["price_multiplier"]["claude-sonnet-5-5"] == 0.5
     assert "batch" not in new and new["judge_batch"]["id"] == "msgbatch_judge2"
-    assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == ["0000-judge-candidate", "0001-judge-candidate"]
+    assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == [wire("0000-judge-candidate"), wire("0001-judge-candidate")]
     for i in range(2):
         carried = new["items"][i]["judge"]["incumbent"]
         assert (carried["extra"], carried["notes"]) == (3, "src-inc")
@@ -759,3 +765,40 @@ def test_batch_source_reused_under_batch_judge(tmp_path, monkeypatch, fake_http,
         # the source's arm was batch-priced too: repriced from tokens at this run's sync rate
         assert new["items"][i]["incumbent"]["cost_usd"] == pytest.approx((10 * 2.0 + 5 * 10.0) / 1e6)
         assert (new["items"][i]["judge"]["candidate"]["extra"], new["items"][i]["judge"]["candidate"]["notes"]) == (9, "new-cand")
+
+
+@pytest.mark.parametrize("bad", ["other-run", "mixed", "unprefixed", "empty", "non-object", "wrong-poll", "wrong-stage"])
+def test_judge_batch_refuses_foreign_results_and_keeps_reserve(
+    tmp_path, monkeypatch, fake_http, gemini_env, no_sleep, bad,
+):
+    _script_judge_batch(fake_http)
+    rows = _judge_lines(2)
+    if bad == "wrong-poll":
+        fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj("other", "ended", {"succeeded": 4})]
+    else:
+        fake_http.results[JUDGE_BATCH] = {
+            "other-run": rows.replace(NONCE, "b" * 32),
+            "mixed": rows + "\n" + _judge_lines(1).replace(NONCE, "b" * 32),
+            "unprefixed": rows.replace(NONCE + "-", ""),
+            "empty": "",
+            "non-object": "null",
+            "wrong-stage": rows.replace("-judge-", "-"),
+        }[bad]
+    assert _run_default(tmp_path, monkeypatch) == 1
+    rec = _load(tmp_path)
+    jb = rec["judge_batch"]
+    assert jb["status"] == ("poll_failed" if bad == "wrong-poll" else "results_failed")
+    assert jb["id"] == JUDGE_BATCH and jb["run_nonce"] == NONCE
+    assert jb["spend_basis"] == "reserved_estimate" and rec["spent_usd"]["judge"] > 0
+    assert _judge_costs(rec) == pytest.approx(rec["spent_usd"]["judge"])
+    assert "results" not in jb and len(fake_http.create_posts) == 1 and not no_sleep
+
+
+def test_partial_judge_results_still_mark_only_the_missing_slot(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
+    _script_judge_batch(fake_http)
+    fake_http.results[JUDGE_BATCH] = "\n".join(_judge_lines(2).splitlines()[1:])
+    assert _run_default(tmp_path, monkeypatch) == 0
+    jb = _load(tmp_path)["judge_batch"]
+    assert jb["status"] == "ended"
+    assert jb["results"][wire("0000-judge-incumbent")]["type"] == "missing"
+    assert sum(r["type"] == "succeeded" for r in jb["results"].values()) == 3

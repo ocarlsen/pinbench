@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 
 class MaxWaitExceeded(RuntimeError):
@@ -36,13 +37,14 @@ class MaxWaitExceeded(RuntimeError):
     """
 
 
-def custom_id(index: int, arm: str) -> str:
-    """`f"{index:04d}-{arm}"` for an arm request, or pass `arm="judge-incumbent"` /
-    `"judge-candidate"` for a judge request (`f"{index:04d}-judge-{side}"`). The index, not
-    the item id, is the key: item ids may contain `.`, which custom_id's
-    `^[a-zA-Z0-9_-]{1,64}$` pattern forbids.
-    """
-    return f"{index:04d}-{arm}"
+class BatchIdentityError(ValueError):
+    """The poll response or result set cannot be tied to the submitted requests."""
+
+
+def custom_id(index: int, arm: str, run_nonce: str | None = None) -> str:
+    """Use an index (item names may contain dots). Only old batches lack a run prefix."""
+    suffix = f"{index:04d}-{arm}"
+    return suffix if run_nonce is None else f"{run_nonce}-{suffix}"
 
 
 def _write_batch_json(run_dir: Path, state: dict) -> None:
@@ -53,7 +55,7 @@ def _write_batch_json(run_dir: Path, state: dict) -> None:
     tmp.replace(target)
 
 
-def build_arm_requests(items, suite, incumbent_id, candidate_id, inc_price, cand_price):
+def build_arm_requests(items, suite, incumbent_id, candidate_id, inc_price, cand_price, *, run_nonce):
     """One batch request per item per arm. Returns (requests, inc_params, cand_params) --
     the merged params are returned too so the caller can record them in run.json exactly as
     the sync path's `_recorded_params` does."""
@@ -69,11 +71,11 @@ def build_arm_requests(items, suite, incumbent_id, candidate_id, inc_price, cand
             ("candidate", candidate_id, cand_params),
         ):
             body = anthropic_mod.build_params(model_id, suite.task, item.input, suite.max_output_tokens, params)
-            requests.append({"custom_id": custom_id(index, arm), "params": body})
+            requests.append({"custom_id": custom_id(index, arm, run_nonce), "params": body})
     return requests, inc_params, cand_params
 
 
-def build_judge_requests(pending, suite, judge_id, judge_price):
+def build_judge_requests(pending, suite, judge_id, judge_price, *, run_nonce):
     """`pending` is a list of (index, item, arm, output_text) for every (item, arm) that
     survived `judge.skip_reason`. One batch request per entry."""
     from . import judge as judge_mod
@@ -81,7 +83,7 @@ def build_judge_requests(pending, suite, judge_id, judge_price):
     requests = []
     for index, item, arm, output_text in pending:
         body = judge_mod.judge_request_params(judge_id, item, suite, output_text, judge_price)
-        requests.append({"custom_id": custom_id(index, f"judge-{arm}"), "params": body})
+        requests.append({"custom_id": custom_id(index, f"judge-{arm}", run_nonce), "params": body})
     return requests
 
 
@@ -97,6 +99,8 @@ def wait_for_batch(get_batch_fn, batch_id, poll_interval_s, max_wait_s, sleep_fn
     polls = 0
     while True:
         batch_obj = get_batch_fn()
+        if not isinstance(batch_obj, dict) or batch_obj.get("id") != batch_id:
+            raise BatchIdentityError(f"batch {batch_id}: poll returned a different or missing batch id")
         polls += 1
         counts = batch_obj.get("request_counts") or {}
         print_fn(
@@ -121,19 +125,26 @@ def collect_results(anthropic_mod, providers_mod, batch_id, api_key, expected_cu
     the vendor states results "may be given out of request order"). A custom_id in
     `expected_custom_ids` that is absent from the results file becomes an arm error "batch
     result missing", never silently dropped. Returns {custom_id: (Reply, result_type)};
-    result_type is "missing" for that case.
+    result_type is "missing" for that case. Refuse a file with no matches, or
+    even one row belonging to another run or stage.
     """
+    expected = dict.fromkeys(expected_custom_ids)
     lines = anthropic_mod.fetch_results(batch_id, api_key)
     by_id = {}
     for line in lines:
-        cid = line.get("custom_id")
+        cid = line.get("custom_id") if isinstance(line, dict) else None
+        if not isinstance(cid, str) or cid not in expected:
+            raise BatchIdentityError(f"batch {batch_id}: unexpected custom_id in results for this run")
         if cid in by_id:
-            raise ValueError(f"batch {batch_id}: duplicate custom_id {cid!r} in results; refusing to guess which is right")
+            raise BatchIdentityError(f"batch {batch_id}: duplicate custom_id {cid!r} in results; refusing to guess which is right")
         result = line.get("result") or {}
         by_id[cid] = (anthropic_mod.reply_from_batch_result(line), result.get("type"))
 
+    if expected and not by_id:
+        raise BatchIdentityError(f"batch {batch_id}: no expected custom_ids in results")
+
     out = {}
-    for cid in expected_custom_ids:
+    for cid in expected:
         if cid in by_id:
             out[cid] = by_id[cid]
         else:
@@ -204,14 +215,19 @@ def run_batch(
     cand_estimates = {e.item_id: e.cost_usd for e in plan_result.estimate.candidate.items}
 
     # --- 1. arms: build, submit, write batch.json BEFORE the first poll, wait, collect ---
-    requests, inc_params, cand_params = build_arm_requests(items, suite, incumbent_id, candidate_id, inc_price, cand_price)
+    run_nonce = uuid4().hex
+    requests, inc_params, cand_params = build_arm_requests(
+        items, suite, incumbent_id, candidate_id, inc_price, cand_price, run_nonce=run_nonce,
+    )
     arm_custom_ids = [r["custom_id"] for r in requests]
 
+    batch_state = {"run_name": run_name, "run_nonce": run_nonce, "arms": {"id": None}, "judge": None}
+    _write_batch_json(run_dir, batch_state)
     arm_batch_obj = anthropic_mod.create_batch(requests, api_key)
     arm_batch_id = arm_batch_obj["id"]
     print_fn(f"submitted batch {arm_batch_id} ({len(requests)} requests)")
 
-    batch_state = {"run_name": run_name, "arms": {"id": arm_batch_id}, "judge": None}
+    batch_state["arms"]["id"] = arm_batch_id
     _write_batch_json(run_dir, batch_state)
 
     try:
@@ -241,7 +257,7 @@ def run_batch(
     spent_candidate = 0.0
 
     for index, item in enumerate(items):
-        inc_cid, cand_cid = custom_id(index, "incumbent"), custom_id(index, "candidate")
+        inc_cid, cand_cid = custom_id(index, "incumbent", run_nonce), custom_id(index, "candidate", run_nonce)
         inc_reply, inc_type = arm_results[inc_cid]
         cand_reply, cand_type = arm_results[cand_cid]
         inc_stats.record(inc_reply)
@@ -291,7 +307,7 @@ def run_batch(
             # sync path's `judge.run_judge_stage` stopping mid-item.
             stopped_early = True
         else:
-            judge_requests = build_judge_requests(judge_pending, suite, judge_id, judge_price)
+            judge_requests = build_judge_requests(judge_pending, suite, judge_id, judge_price, run_nonce=run_nonce)
             judge_custom_ids = [r["custom_id"] for r in judge_requests]
             judge_batch_obj = anthropic_mod.create_batch(judge_requests, api_key)
             judge_batch_id = judge_batch_obj["id"]
@@ -317,7 +333,7 @@ def run_batch(
 
             judge_results = collect_results(anthropic_mod, providers_mod, judge_batch_id, api_key, judge_custom_ids)
             for index, item, arm, output_text in judge_pending:
-                cid = custom_id(index, f"judge-{arm}")
+                cid = custom_id(index, f"judge-{arm}", run_nonce)
                 reply, rtype = judge_results[cid]
                 outcome = judge_mod.interpret_reply(reply, item, suite)
                 est = cost_mod.estimate_judge_call_cost(suite, item, judge_price)
@@ -358,6 +374,7 @@ def run_batch(
         )
 
     record["batch"] = {
+        "run_nonce": run_nonce,
         "arms": _batch_json_entry(arm_batch_final),
         "judge": _batch_json_entry(judge_batch_final) if judge_batch_final is not None else None,
         "results": batch_results_record,
@@ -421,8 +438,8 @@ def create_with_retry(requests, api_key, sleep_fn, rand_fn=None, attempts=None):
     The Message Batches docs describe no idempotency key for create, so a re-send after an
     unknown outcome could create a SECOND billed batch. Listing recent batches and adopting
     one by creation time and request count is not safe either: a sibling run in the same
-    workspace has the same custom_ids and request count, and adopting its batch would record
-    its verdicts as ours. So:
+    workspace can have the same request count, and the list does not show request
+    ids. So:
 
     - HTTP 429: the request was refused before any batch existed; retry with backoff.
     - Any other transient failure (5xx, 529, timeout, dropped connection): the outcome is
@@ -457,7 +474,7 @@ JUDGE_PENDING_NOTE = "not judged: the judge batch has not completed"
 
 def run_judge_batch(
     suite, items, result_items, judge_id, judge_price, reuse, meter, run_dir, run_name, persist,
-    poll_interval_s=30, max_wait_s=86400, sleep_fn=None, print_fn=None, rand_fn=None, attach_id=None,
+    poll_interval_s=30, max_wait_s=86400, sleep_fn=None, print_fn=None, rand_fn=None, attach_id=None, run_nonce=None,
 ):
     """`pinbench run --batch-judge`: judge the finished arms' outputs as ONE Message Batch.
 
@@ -485,6 +502,8 @@ def run_judge_batch(
     outcome unknown) records its judge spend as the reserved estimate, never 0, because it
     may still bill; cost.py charges an unknown outcome at least its estimate for the same
     reason. Retries running out raises `JudgeBatchError` after persisting.
+    `run_nonce` accompanies `attach_id` on resume. A recorded pre-prefix batch
+    must still use its original, unprefixed ids.
     `attach_id` (run --resume of a recorded batch): no cap check and no
     create; the batch with that id is polled and its results collected, so a resume never
     submits a second batch. Records that already carry a `judge` block (a resumed run) keep
@@ -556,9 +575,15 @@ def run_judge_batch(
         persist(state, 0.0, True)
         return 0.0, True
 
-    requests = build_judge_requests(pending, suite, judge_id, judge_price)
+    if attach_id is None:
+        run_nonce = uuid4().hex
+    batch_state = {"run_name": run_name, "arms": None, "judge": {"id": attach_id}}
+    if run_nonce is not None:
+        state["run_nonce"] = batch_state["run_nonce"] = run_nonce
+    requests = build_judge_requests(pending, suite, judge_id, judge_price, run_nonce=run_nonce)
     custom_ids = [r["custom_id"] for r in requests]
-    persist(state, 0.0, False)  # arms are on disk before anything is submitted
+    if attach_id is None:
+        persist(state, 0.0, False)  # never replace an attached id with a pending submission
 
     def _persist_reserved(status, note):
         # Attribute the same reserve as the run total, only to the calls in this batch.
@@ -574,7 +599,8 @@ def run_judge_batch(
         _persist_reserved(status, note)
         if batch_id is None:
             # no id to record, but batch.json still says a batch may exist
-            _write_batch_json(Path(run_dir), {"run_name": run_name, "arms": None, "judge": {"id": None, "status": status}})
+            batch_state["judge"]["status"] = status
+            _write_batch_json(Path(run_dir), batch_state)
         where = f"batch {batch_id} " if batch_id else ""
         raise JudgeBatchError(f"judge {where}{status}: {exc}") from exc
 
@@ -591,7 +617,8 @@ def run_judge_batch(
     batch_id = batch_obj["id"]
     print_fn(f"{'attached to' if attach_id is not None else 'submitted'} judge batch {batch_id} ({len(requests)} requests)")
     state.update({"id": batch_id, "status": "submitted"})
-    _write_batch_json(Path(run_dir), {"run_name": run_name, "arms": None, "judge": {"id": batch_id}})
+    batch_state["judge"]["id"] = batch_id
+    _write_batch_json(Path(run_dir), batch_state)
     _mark(f"not judged: judge batch {batch_id} has not completed")
     persist(state, 0.0, False)
 
@@ -605,7 +632,7 @@ def run_judge_batch(
         print(f"warning: {exc}", file=sys.stderr)
         _persist_reserved("timed_out", f"not judged: judge batch {batch_id} still running after {max_wait_s}s")
         return total_est, False
-    except (BatchRetriesExhausted, anthropic_mod.BatchError) as exc:
+    except (BatchRetriesExhausted, anthropic_mod.BatchError, BatchIdentityError) as exc:
         _unresolved("poll_failed", f"not judged: polling judge batch {batch_id} failed: {exc}", exc, batch_id)
     except KeyboardInterrupt:
         print(
@@ -622,12 +649,12 @@ def run_judge_batch(
         results = with_retry(
             lambda: collect_results(anthropic_mod, providers_mod, batch_id, api_key, custom_ids), sleep_fn, rand_fn,
         )
-    except (BatchRetriesExhausted, anthropic_mod.BatchError) as exc:
+    except (BatchRetriesExhausted, anthropic_mod.BatchError, BatchIdentityError) as exc:
         _unresolved("results_failed", f"not judged: fetching results of judge batch {batch_id} failed: {exc}", exc, batch_id)
     spent_judge = 0.0
     result_types = {}
     for index, item, arm, _output in pending:
-        cid = custom_id(index, f"judge-{arm}")
+        cid = custom_id(index, f"judge-{arm}", run_nonce)
         reply, rtype = results[cid]
         outcome = judge_mod.interpret_reply(reply, item, suite)
         est = estimates[(index, arm)]

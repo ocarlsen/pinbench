@@ -325,10 +325,9 @@ def test_batch_pipeline_never_touches_network(tmp_path, monkeypatch, capsys):
                     "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
                     "usage": {"input_tokens": 10, "output_tokens": 4},
                 }}})
-            return _FakeResponse("\n".join([
-                line("0000-incumbent", "A0"), line("0000-candidate", "A0 too"),
-                line("0001-incumbent", "A1"), line("0001-candidate", "A1 too"),
-            ]).encode("utf-8"))
+            answers = ["A0", "A0 too", "A1", "A1 too"]
+            pairs = zip(created["body"]["requests"], answers, strict=True)
+            return _FakeResponse("\n".join(line(req["custom_id"], text) for req, text in pairs).encode("utf-8"))
         raise AssertionError(f"unexpected request: {method} {url}")
 
     monkeypatch.setattr(anthropic_provider.urllib.request, "urlopen", fake_urlopen)
@@ -367,7 +366,8 @@ slots:
         "--cap", "1.0", "--prices", str(prices_path), "--state", str(state_dir), "--name", "nn1", "--batch",
     ])
     assert rc == 0
-    assert created["body"]["requests"][0]["custom_id"] == "0000-incumbent"
+    nonce = json.loads((state_dir / "runs" / "nn1" / "batch.json").read_text())["run_nonce"]
+    assert created["body"]["requests"][0]["custom_id"] == f"{nonce}-0000-incumbent"
 
     rc = cli.main(["vote", "nn1", "--state", str(state_dir)])
     assert rc == 0

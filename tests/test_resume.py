@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from test_batch import (  # noqa: F401 - the fixtures must be importable to be used
-    FakeBatchHTTP, _batch_obj, _run_cli, fake_http, no_sleep,
+    NONCE, FakeBatchHTTP, _batch_obj, _run_cli, fake_http, no_sleep,
 )
 from test_batch_judge import (  # noqa: F401
     GEMINI, _script_judge_batch, JUDGE, JUDGE_BATCH, _args, _judge_lines, _prices_file, _suite_file, gemini_env,
@@ -512,6 +512,9 @@ def test_judge_only_resume_collects_the_recorded_batch_without_a_second_create(t
     env = _timed_out_run(tmp_path, monkeypatch, fake_http)
     assert len(fake_http.create_posts) == 1
     script.reset()
+    # Any new prefix on resume would lose the paid-for results.
+    from pinbench import batch
+    monkeypatch.setattr(batch, "uuid4", lambda: pytest.fail("resume generated a new run prefix"))
     orders = [i["judge"]["call_order"] for i in env.load("bj")["items"]]
     fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "ended", {"succeeded": 4})]
     fake_http.results[JUDGE_BATCH] = _judge_lines(2)
@@ -1081,3 +1084,29 @@ def test_collect_only_resume_does_not_record_a_release(tmp_path, monkeypatch, fa
     fake_http.results[JUDGE_BATCH] = _judge_lines(2)
     assert _run_cli(tmp_path, monkeypatch, _resume_args(env)) == 0  # the batch went out under the hold
     assert "hold_released_at" not in env.load("bj")["resumes"]["history"][-1]
+
+
+def test_legacy_batch_resume_keeps_unprefixed_ids(tmp_path, monkeypatch, fake_http, gemini_env, script, no_sleep):
+    env = _timed_out_run(tmp_path, monkeypatch, fake_http)
+    run_dir = tmp_path / ".pinbench" / "runs" / "bj"
+    for name in ("run.json", "batch.json"):
+        path = run_dir / name
+        data = json.loads(path.read_text())
+        data.get("judge_batch", data).pop("run_nonce")
+        path.write_text(json.dumps(data))
+    fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "ended", {"succeeded": 4})]
+    fake_http.results[JUDGE_BATCH] = _judge_lines(2).replace(NONCE + "-", "")
+    assert _run_cli(tmp_path, monkeypatch, _resume_args(env)) == 0
+    assert len(fake_http.create_posts) == 1
+    assert "0000-judge-incumbent" in env.load("bj")["judge_batch"]["results"]
+
+
+def test_broken_batch_prefix_is_not_legacy(tmp_path, monkeypatch, fake_http, gemini_env, script, no_sleep):
+    env = _timed_out_run(tmp_path, monkeypatch, fake_http)
+    path = tmp_path / ".pinbench" / "runs" / "bj" / "run.json"
+    rec = env.load("bj")
+    rec["judge_batch"]["run_nonce"] = None
+    path.write_text(json.dumps(rec))
+    fake_http.get_calls.clear()
+    assert _run_cli(tmp_path, monkeypatch, _resume_args(env)) == 2
+    assert not fake_http.get_calls and len(fake_http.create_posts) == 1 and env.load("bj") == rec

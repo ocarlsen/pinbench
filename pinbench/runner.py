@@ -14,6 +14,7 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 from dataclasses import dataclass, field
@@ -720,6 +721,10 @@ def _judge_resume_decision(prior):
     if status in _JB_DONE:
         _refuse_resume(name, "the judge batch already ended; nothing to collect")
     if status in _JB_COLLECT and bid:
+        # An absent field denotes a legacy run. Never downgrade a broken prefix.
+        nonce = jb.get("run_nonce")
+        if "run_nonce" in jb and not (isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce)):
+            _refuse_resume(name, "invalid judge batch run_nonce")
         return bid
     if status in _JB_SUBMIT:
         return None
@@ -768,7 +773,7 @@ def _run(
     `batch.run_judge_batch`. Incompatible with `batch`; the judge alone must be Anthropic.
 
     A sync run checkpoints run.json after every item (`status: in_progress`), so a crash
-    keeps every finished item. It refuses a name that already has a run.json unless
+    keeps every finished item. It refuses a name that has run.json or batch.json unless
     `resume=NAME` continues it (see `_check_resumable`, `_judge_resume_decision`). A call
     still rate-limited after bounded backoff stops the run with stop_reason
     quota_or_rate_limit; SIGTERM, SIGHUP and SIGINT stop it after the call in flight returns.
@@ -793,8 +798,11 @@ def _run(
         prior = _load_resumable(state_dir, resume)
     else:
         run_name = name or _default_run_name(suite, state_dir)
-        if (Path(state_dir) / "runs" / run_name / "run.json").exists():
+        run_dir = Path(state_dir) / "runs" / run_name
+        if (run_dir / "run.json").exists():
             raise PlanRefused(f"run '{run_name}' already exists; pass --resume {run_name} to continue it, or choose another --name")
+        if (run_dir / "batch.json").exists():
+            raise PlanRefused(f"run '{run_name}' already has batch.json; check the batch before choosing another --name")
 
     plan_result = plan(
         suite, incumbent_id, candidate_id, prices, cap_usd=cap_usd, limit=limit, state_dir=state_dir,
@@ -807,6 +815,8 @@ def _run(
         )
     _check_api_keys(None if reuse_incumbent is not None else incumbent_id, candidate_id, plan_result.judge_id)
 
+    _stack.enter_context(resume_mod.RunLock(Path(state_dir) / "runs" / run_name, _refuse_lock))
+
     if batch:
         from . import batch as batch_mod  # local import: batch.py imports this module at load time
 
@@ -817,8 +827,6 @@ def _run(
         record["effective_config"] = effective_config
         _write_run_json(state_dir, record["run_name"], record)
         return record
-
-    _stack.enter_context(resume_mod.RunLock(Path(state_dir) / "runs" / run_name, _refuse_lock))
 
     inc_price = prices.rows[incumbent_id]
     cand_price = prices.rows[candidate_id]
@@ -1042,6 +1050,7 @@ def _run(
                 suite, items, prog.result_items, plan_result.judge_id, prices.rows[plan_result.judge_id].at_batch(), plan_result.reuse,
                 meter, Path(state_dir) / "runs" / run_name, run_name, _persist,
                 poll_interval_s=poll_interval_s, max_wait_s=max_wait_s, attach_id=attach_id, sleep_fn=sleep_fn,
+                run_nonce=prior["judge_batch"].get("run_nonce") if attach_id is not None else None,
             )
         return final["record"]
 

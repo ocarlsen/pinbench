@@ -299,6 +299,7 @@ def _no_tokens_500():  # control: the old rule meters the estimate
 def _patch_batch_replies(monkeypatch, overrides):
     from pinbench.providers import anthropic as anth
 
+    overrides = {_batch_helpers().wire(key): value for key, value in overrides.items()}
     real = anth.reply_from_batch_result
     monkeypatch.setattr(
         anth, "reply_from_batch_result",

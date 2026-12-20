@@ -427,7 +427,7 @@ def build_parser():
 
     p_run = sub.add_parser("run", help="run both arms over a suite")
     _add_arm_args(p_run)
-    p_run.add_argument("--name", default=None, help="run directory name (default: suite-UTCstamp-random); refused if runs/NAME/run.json exists unless --resume NAME")
+    p_run.add_argument("--name", default=None, help="run directory name (default: suite-UTCstamp-random); refused if runs/NAME has run.json or batch.json unless --resume NAME")
     p_run.add_argument("--hold-judge-on-errors", action="store_true", dest="hold_judge_on_errors", help="with --batch-judge: submit the judge batch only if the arm phase finished with every arm succeeded or truncated; otherwise stop resumable (exit 6) and print the resume command")
     p_run.add_argument("--resume", default=None, metavar="NAME", help="continue the stopped or crashed run NAME: skips finished items, re-runs errored and never-attempted ones, counts spend so far against --cap; refuses unless suite, arms, request params, judge and reuse source match what the run recorded")
     p_run.add_argument("--timeout", type=_positive_int, default=runner_mod.DEFAULT_TIMEOUT_S, dest="timeout_s", help="seconds to wait for each arm and judge call before giving up (default 60; not used with --batch)")
