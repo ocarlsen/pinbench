@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from test_batch import (  # noqa: F401 - the fixtures must be importable to be used
-    NONCE, wire, FakeBatchHTTP, _FakeResponse, _batch_obj, _run_cli, _succeeded_line, _write_prices, _write_suite,
+    NONCE, wire, FakeBatchHTTP, _FakeResponse, _batch_obj, _errored_line, _run_cli, _succeeded_line, _write_prices, _write_suite,
     fake_http, no_sleep,
 )
 
@@ -438,6 +438,48 @@ def test_reuse_refuses_a_source_whose_judge_batch_did_not_finish(tmp_path, monke
     prices = prices_mod.load(tmp_path / "prices.yaml")
     with pytest.raises(runner_mod.PlanRefused, match="judge batch did not finish \\(status 'timed_out'\\)"):
         runner_mod.plan(suite, "claude-sonnet-5-5", "claude-haiku-5-5", prices, state_dir=tmp_path / ".pinbench", reuse_incumbent="src")
+
+
+def test_reuse_refuses_a_source_with_a_non_dict_judge_batch(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
+    assert _source_then_reuse(tmp_path, monkeypatch, fake_http) == 0
+    path = tmp_path / ".pinbench" / "runs" / "src" / "run.json"
+    data = json.loads(path.read_text())
+    data["judge_batch"] = "x"
+    path.write_text(json.dumps(data))
+    suite = suite_mod.load(tmp_path / "demo.yaml")
+    prices = prices_mod.load(tmp_path / "prices.yaml")
+    with pytest.raises(runner_mod.PlanRefused, match="--reuse-incumbent src: its run.json is malformed"):
+        runner_mod.plan(suite, "claude-sonnet-5-5", "claude-haiku-5-5", prices, state_dir=tmp_path / ".pinbench", reuse_incumbent="src")
+    fake_http.create_posts.clear()
+    rc = _run_cli(tmp_path, monkeypatch, _args(tmp_path / "demo.yaml", tmp_path / "prices.yaml", "--batch-judge",
+                                               "--reuse-incumbent", "src", candidate="claude-haiku-5-5", name="re2"))
+    assert rc == 2
+    assert fake_http.create_posts == []
+
+
+def test_reuse_accepts_an_ended_judge_batch_with_errored_judge_results(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep, capsys):
+    """Boundary of the did-not-finish refusal: status 'ended' is finished even when some judge
+    results errored; those errors are carried over with the warning, not refused."""
+    prices_path = _prices_file(tmp_path)
+    suite_path = _suite_file(tmp_path)
+    fake_http.create_responses.append(_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4}))
+    fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "ended", {"succeeded": 3, "errored": 1})]
+    lines = _judge_lines(2).split("\n")
+    lines = [_errored_line("0000-judge-incumbent") if wire("0000-judge-incumbent") in ln else ln for ln in lines]
+    fake_http.results[JUDGE_BATCH] = "\n".join(lines)
+    assert _run_cli(tmp_path, monkeypatch, _args(suite_path, prices_path, "--batch-judge", name="src")) in (0, 4)
+    src = _load(tmp_path, "src")
+    assert src["judge_batch"]["status"] == "ended"
+    assert src["items"][0]["judge"]["incumbent"].get("error")
+    capsys.readouterr()
+    fake_http.create_posts.clear()
+    _script_judge_batch(fake_http, batch_id="msgbatch_judge2", arms=("candidate",))
+    rc = _run_cli(tmp_path, monkeypatch, _args(suite_path, prices_path, "--batch-judge", "--reuse-incumbent", "src",
+                                               candidate="claude-haiku-5-5", name="re"))
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "item 'q00' (judge error)" in err and "INCOMPLETE" in err
+    assert _load(tmp_path, "re")["items"][0]["judge"]["incumbent"].get("error")
 
 
 # --- the judge-batch metering site passes its own estimate to actual_call_cost -------------
