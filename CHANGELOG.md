@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+`run --batch-judge`: when the judge batch's spend is a reserved estimate (`judge_batch.spend_basis`
+`reserved_estimate`: the batch timed out, polling or fetching results failed after submit, or the
+submit outcome is unknown), each pending judge call's `cost_usd` in `run.json` is now that call's
+own estimate. Before, every such call recorded 0.0 while `spent_usd.judge` held the whole reserve,
+so the per-call costs did not add up to the recorded judge spend. The report's `judge: batched`
+line now ends with ", judge spend is a reserved estimate" for such a run. `spent_usd.judge` is
+unchanged, as are skipped calls and a reused incumbent's judge records; a batch that was never
+created (`submit_failed`, `not_submitted_cap`) still records 0.0 throughout. Collecting the batch
+with `run --resume` replaces the estimates with the actual costs. See docs/judge-scoring.md.
+
 `examples/prices.yaml`: `gemini-4-argon` is retired. Google redirects it to `gemini-4-carbon` from
 2026-12-15 (Google AI Studio deprecation notice, "Gemini 4 Argon redirects to Gemini 4 Carbon
 Dec 15"), so a run pinned to Argon would measure Carbon under Argon's name. A run that names it now
