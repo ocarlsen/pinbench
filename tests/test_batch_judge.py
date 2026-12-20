@@ -272,7 +272,7 @@ def test_cap_reserve_refuses_the_batch_before_submit(tmp_path, monkeypatch, fake
     assert run["stopped_early"] is True
     assert run["judge_batch"]["status"] == "not_submitted_cap"
     assert "exceed the cap" in run["items"][0]["judge"]["incumbent"]["error"]
-    assert run["spent_usd"]["judge"] == 0.0
+    assert run["spent_usd"]["judge"] == _judge_costs(run) == 0.0
     assert run["items"][0]["candidate"]["output"] == "ok"  # paid arm output kept
 
 
@@ -299,6 +299,10 @@ def test_arms_persisted_before_submit(tmp_path, monkeypatch, fake_http, gemini_e
 
 # --- max-wait timeout: not judged, never guessed, INCOMPLETE ------------------------------
 
+def _judge_costs(run):
+    return sum(item["judge"][arm]["cost_usd"] for item in run["items"] for arm in ("incumbent", "candidate"))
+
+
 def test_timeout_leaves_unjudged_records_and_incomplete_verdict(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep, capsys):
     fake_http.create_responses.append(_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4}))
     fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4})]
@@ -318,13 +322,41 @@ def test_timeout_leaves_unjudged_records_and_incomplete_verdict(tmp_path, monkey
     for item in run["items"]:
         for arm in ("incumbent", "candidate"):
             rec = item["judge"][arm]
-            assert rec["hit"] == [] and "not judged" in rec["error"] and rec["cost_usd"] == 0.0
+            assert rec["hit"] == [] and "not judged" in rec["error"]
+    assert _judge_costs(run) == pytest.approx(reserved)
     assert run["items"][0]["candidate"]["output"] == "echo:Q0?"
     assert fake_http.cancel_posts == []  # left running, never canceled
     assert json.loads((tmp_path / ".pinbench" / "runs" / "bj" / "batch.json").read_text())["judge"]["id"] == JUDGE_BATCH
     capsys.readouterr()
     _run_cli(tmp_path, monkeypatch, ["report", "bj", "--state", str(tmp_path / ".pinbench")])
-    assert "INCOMPLETE" in capsys.readouterr().out
+    report = capsys.readouterr().out
+    assert "INCOMPLETE" in report and "judge spend is a reserved estimate" in report
+
+
+def test_timeout_attributes_each_reserve_only_to_submitted_calls(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
+    suite_path = _suite_file(tmp_path)
+    data = yaml.safe_load(suite_path.read_text())
+    data["items"][1]["input"] = "longer question " * 100  # an even split would be wrong
+    suite_path.write_text(yaml.safe_dump(data, sort_keys=False))
+    gemini_env.set_reply(GEMINI, "Q0?", providers.Reply(
+        output="cut off", input_tokens=5, output_tokens=64, latency_ms=1, stop_reason="max_tokens",
+    ))
+    pending = _batch_obj(JUDGE_BATCH, "in_progress", {"processing": 3})
+    fake_http.create_responses.append(pending)
+    fake_http.status_sequences[JUDGE_BATCH] = [pending]
+    args = _args(suite_path, _prices_file(tmp_path), "--batch-judge", "--poll-interval", "1", "--max-wait", "1")
+    assert _run_cli(tmp_path, monkeypatch, args) == 5
+    run = _load(tmp_path)
+    suite = suite_mod.load(suite_path)
+    price = prices_mod.load(tmp_path / "prices.yaml").rows[JUDGE].at_batch()
+    first, second = [cost_mod.estimate_judge_call_cost(suite, it, price) for it in suite.items]
+    assert first < second
+    a, b = (item["judge"] for item in run["items"])
+    assert a["candidate"]["skipped"] and a["candidate"]["cost_usd"] == 0.0
+    assert a["incumbent"]["cost_usd"] == pytest.approx(first)
+    for arm in ("incumbent", "candidate"):
+        assert b[arm]["cost_usd"] == pytest.approx(second)
+    assert _judge_costs(run) == pytest.approx(run["spent_usd"]["judge"])
 
 
 # --- --reuse-incumbent: only the candidate's judge calls are batched ----------------------
@@ -486,7 +518,7 @@ def test_create_does_not_retry_other_4xx(tmp_path, monkeypatch, fake_http, flaky
     assert no_sleep == [] and fake_http.create_posts == []
     run = _load(tmp_path)
     assert run["judge_batch"]["status"] == "submit_failed"  # persisted, not left "pending"
-    assert run["spent_usd"]["judge"] == 0.0
+    assert run["spent_usd"]["judge"] == _judge_costs(run) == 0.0
     assert run["items"][0]["candidate"]["output"] == "echo:Q0?"
     assert "submission failed" in run["items"][0]["judge"]["incumbent"]["error"]
 
@@ -506,6 +538,7 @@ def test_non_429_create_failure_is_never_resent(tmp_path, monkeypatch, fake_http
     assert no_sleep == []
     run = _load(tmp_path)
     assert run["judge_batch"]["status"] == "submit_outcome_unknown"
+    assert _judge_costs(run) == pytest.approx(run["spent_usd"]["judge"])
     assert run["judge_batch"]["id"] is None
     assert run["judge_batch"]["spend_basis"] == "reserved_estimate" and run["spent_usd"]["judge"] > 0
     assert "a batch may exist" in run["items"][0]["judge"]["incumbent"]["error"]
@@ -522,7 +555,8 @@ def test_429_create_is_retried_up_to_the_limit(tmp_path, monkeypatch, fake_http,
     assert flaky.creates == batch_mod.RETRY_ATTEMPTS
     _assert_backoff(no_sleep, batch_mod.RETRY_ATTEMPTS - 1)
     run = _load(tmp_path)
-    assert run["judge_batch"]["status"] == "submit_failed" and run["spent_usd"]["judge"] == 0.0  # a 429 created nothing
+    assert run["judge_batch"]["status"] == "submit_failed"  # a 429 created nothing
+    assert _judge_costs(run) == run["spent_usd"]["judge"] == 0.0
 
 
 def test_permanent_parse_failure_is_not_retried(tmp_path, monkeypatch, fake_http, flaky, gemini_env, no_sleep):
@@ -532,6 +566,7 @@ def test_permanent_parse_failure_is_not_retried(tmp_path, monkeypatch, fake_http
     assert flaky.results_calls == 1 and no_sleep == []
     run = _load(tmp_path)
     assert run["judge_batch"]["status"] == "results_failed" and run["spent_usd"]["judge"] > 0
+    assert _judge_costs(run) == pytest.approx(run["spent_usd"]["judge"])
 
 
 def test_malformed_jsonl_is_results_failed_at_the_reserved_estimate(tmp_path, monkeypatch, fake_http, flaky, gemini_env, no_sleep):
@@ -560,6 +595,7 @@ def test_poll_retries_exhausted_persists_and_exits_nonzero(tmp_path, monkeypatch
     assert _run_default(tmp_path, monkeypatch) == 1
     run = _load(tmp_path)
     assert run["judge_batch"]["status"] == "poll_failed" and run["judge_batch"]["id"] == JUDGE_BATCH
+    assert _judge_costs(run) == pytest.approx(run["spent_usd"]["judge"])
     assert run["spent_usd"]["judge"] > 0
     assert JUDGE_BATCH in capsys.readouterr().err
     assert len(no_sleep) == batch_mod.RETRY_ATTEMPTS - 1
