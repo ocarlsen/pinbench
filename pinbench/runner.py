@@ -240,6 +240,11 @@ def _load_reuse_source(run_name, suite, incumbent_id, prices, state_dir, limit, 
     source_items = source.get("items") or []
     if source.get("stopped_early"):
         _refuse_reuse(run_name, "the source run stopped early")
+    judge_batch = source.get("judge_batch")
+    if judge_batch is not None and judge_batch.get("status") not in _JB_DONE:
+        # Its slots say "not judged" and its judge costs are placeholders; a resume may still
+        # collect the batch, so reuse waits for that instead of carrying the gap over.
+        _refuse_reuse(run_name, f"the source's judge batch did not finish (status {judge_batch.get('status')!r}); resume that run first")
     if len(source_items) != len(suite.items) or source.get("items_total") != len(suite.items):
         _refuse_reuse(run_name, f"the source covers {len(source_items)} of {len(suite.items)} suite items")
     judge_price = prices.rows[suite.judge.model] if suite.judge else None

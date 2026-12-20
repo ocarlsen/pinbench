@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+`run --reuse-incumbent` now refuses a `--batch-judge` source whose judge batch did not finish
+(`judge_batch.status` other than `ended` or `nothing_to_judge`, such as `timed_out` or `poll_failed`).
+Such a run is not marked `stopped_early`, so it was accepted with only a carried-errors warning: its
+incumbent slots read "not judged" and their judge `cost_usd` was a reserved-estimate placeholder,
+which the reuse then rescaled and recorded as an ordinary cost. Resuming the source collects its
+batch, and the finished run can then be reused. A source whose batch ended with judge errors is
+still accepted with the warning.
+
 `run --batch-judge`: when the judge batch's spend is a reserved estimate (`judge_batch.spend_basis`
 `reserved_estimate`: the batch timed out, polling or fetching results failed after submit, or the
 submit outcome is unknown), each pending judge call's `cost_usd` in `run.json` is now that call's
