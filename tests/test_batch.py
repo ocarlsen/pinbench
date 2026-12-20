@@ -13,7 +13,9 @@ PR description).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 import yaml
@@ -81,8 +83,18 @@ class FakeBatchHTTP:
         raise AssertionError(f"unexpected request: {method} {url}")
 
 
+# The scripted replies are built before submission. Give them and the caller
+# a known prefix independent of the production id formatter.
+NONCE = "0123456789abcdef0123456789abcdef"
+
+
+def wire(suffix):
+    return f"{NONCE}-{suffix}"
+
+
 @pytest.fixture
 def fake_http(monkeypatch):
+    monkeypatch.setattr(batch_mod, "uuid4", lambda: UUID(NONCE))
     http = FakeBatchHTTP()
     monkeypatch.delenv("PINBENCH_NO_NETWORK", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
@@ -154,7 +166,7 @@ def _write_prices(tmp_path, extra_models=None):
 
 def _succeeded_line(custom_id, text, input_tokens=10, output_tokens=5, stop_reason="end_turn", model="claude-sonnet-5-5"):
     return json.dumps({
-        "custom_id": custom_id,
+        "custom_id": wire(custom_id),
         "result": {
             "type": "succeeded",
             "message": {
@@ -172,17 +184,17 @@ def _succeeded_line(custom_id, text, input_tokens=10, output_tokens=5, stop_reas
 
 def _errored_line(custom_id, error_type="invalid_request_error", message="bad request"):
     return json.dumps({
-        "custom_id": custom_id,
+        "custom_id": wire(custom_id),
         "result": {"type": "errored", "error": {"type": "error", "error": {"type": error_type, "message": message}}},
     })
 
 
 def _expired_line(custom_id):
-    return json.dumps({"custom_id": custom_id, "result": {"type": "expired"}})
+    return json.dumps({"custom_id": wire(custom_id), "result": {"type": "expired"}})
 
 
 def _canceled_line(custom_id):
-    return json.dumps({"custom_id": custom_id, "result": {"type": "canceled"}})
+    return json.dumps({"custom_id": wire(custom_id), "result": {"type": "canceled"}})
 
 
 def _batch_obj(batch_id, status, counts):
@@ -310,10 +322,10 @@ def test_batch_params_byte_identical_to_sync(tmp_path, monkeypatch, fake_http):
     assert "thinking" in sync_body
 
     requests, built_inc_params, _ = batch_mod.build_arm_requests(
-        suite.items, suite, "claude-sonnet-5-5", "claude-haiku-5-5", inc_price, prices.rows["claude-haiku-5-5"],
+        suite.items, suite, "claude-sonnet-5-5", "claude-haiku-5-5", inc_price, prices.rows["claude-haiku-5-5"], run_nonce=NONCE,
     )
     assert built_inc_params == inc_params
-    batch_request = next(r for r in requests if r["custom_id"] == "0000-incumbent")
+    batch_request = next(r for r in requests if r["custom_id"] == wire("0000-incumbent"))
     assert json.dumps(batch_request["params"], sort_keys=True) == json.dumps(sync_body, sort_keys=True)
     assert "thinking" in batch_request["params"]
 
@@ -382,8 +394,8 @@ def test_batch_errored_and_expired_results_are_arm_errors(tmp_path, monkeypatch,
     assert "batch expired" in q01_cand["error"]
     assert q01_cand["cost_usd"] == 0.0
     assert run["items_succeeded"]["candidate"] == 1
-    assert run["batch"]["results"]["0000-candidate"]["type"] == "errored"
-    assert run["batch"]["results"]["0001-candidate"]["type"] == "expired"
+    assert run["batch"]["results"][wire("0000-candidate")]["type"] == "errored"
+    assert run["batch"]["results"][wire("0001-candidate")]["type"] == "expired"
 
     rc = _run_cli(tmp_path, monkeypatch, ["vote", "errs", "--state", str(tmp_path / ".pinbench")])
     assert rc == 1
@@ -421,7 +433,7 @@ def test_batch_empty_text_and_truncation_semantics(tmp_path, monkeypatch, fake_h
 
     def thinking_only_line(custom_id):
         return json.dumps({
-            "custom_id": custom_id,
+            "custom_id": wire(custom_id),
             "result": {
                 "type": "succeeded",
                 "message": {
@@ -474,7 +486,7 @@ def test_judge_batch_same_messages_and_strict_parse(tmp_path, monkeypatch, fake_
 
     def empty_line(custom_id):
         return json.dumps({
-            "custom_id": custom_id,
+            "custom_id": wire(custom_id),
             "result": {
                 "type": "succeeded",
                 "message": {
@@ -494,17 +506,17 @@ def test_judge_batch_same_messages_and_strict_parse(tmp_path, monkeypatch, fake_
     ])
     # Only one judge call should ever be sent for q00 (incumbent); q01 sends both.
     fake_http.results[JUDGE_ID] = "\n".join([
-        json.dumps({"custom_id": "0000-judge-incumbent", "result": {"type": "succeeded", "message": {
+        json.dumps({"custom_id": wire("0000-judge-incumbent"), "result": {"type": "succeeded", "message": {
             "id": "m1", "type": "message", "role": "assistant", "model": "claude-haiku-4-5",
             "content": [{"type": "text", "text": '{"hit": ["p0"], "extra": 0, "notes": "ok"}'}],
             "stop_reason": "end_turn", "usage": {"input_tokens": 50, "output_tokens": 10},
         }}}),
-        json.dumps({"custom_id": "0001-judge-incumbent", "result": {"type": "succeeded", "message": {
+        json.dumps({"custom_id": wire("0001-judge-incumbent"), "result": {"type": "succeeded", "message": {
             "id": "m2", "type": "message", "role": "assistant", "model": "claude-haiku-4-5",
             "content": [{"type": "text", "text": "not json at all"}],
             "stop_reason": "end_turn", "usage": {"input_tokens": 50, "output_tokens": 10},
         }}}),
-        json.dumps({"custom_id": "0001-judge-candidate", "result": {"type": "succeeded", "message": {
+        json.dumps({"custom_id": wire("0001-judge-candidate"), "result": {"type": "succeeded", "message": {
             "id": "m3", "type": "message", "role": "assistant", "model": "claude-haiku-4-5",
             "content": [{"type": "text", "text": '{"hit": [], "extra": 1, "notes": "meh"}'}],
             "stop_reason": "end_turn", "usage": {"input_tokens": 50, "output_tokens": 10},
@@ -519,14 +531,14 @@ def test_judge_batch_same_messages_and_strict_parse(tmp_path, monkeypatch, fake_
     assert rc == 0
 
     judge_request_ids = {r["custom_id"] for r in fake_http.create_posts[1]["requests"]}
-    assert judge_request_ids == {"0000-judge-incumbent", "0001-judge-incumbent", "0001-judge-candidate"}
+    assert judge_request_ids == {wire("0000-judge-incumbent"), wire("0001-judge-incumbent"), wire("0001-judge-candidate")}
 
     judge_price = prices.rows["claude-haiku-4-5"].at_batch()
     item0 = suite.items[1]
     expected_params = __import__("pinbench.judge", fromlist=["judge_request_params"]).judge_request_params(
         "claude-haiku-4-5", item0, suite, "summary B-inc", judge_price,
     )
-    actual_params = next(r for r in fake_http.create_posts[1]["requests"] if r["custom_id"] == "0001-judge-incumbent")["params"]
+    actual_params = next(r for r in fake_http.create_posts[1]["requests"] if r["custom_id"] == wire("0001-judge-incumbent"))["params"]
     assert json.dumps(actual_params, sort_keys=True) == json.dumps(expected_params, sort_keys=True)
 
     run = json.loads((tmp_path / ".pinbench" / "runs" / "judged" / "run.json").read_text())
@@ -574,6 +586,7 @@ def test_batch_records_ids_counts_and_poll(tmp_path, monkeypatch, fake_http, no_
     assert batch_json["arms"]["id"] == ARMS_ID
 
     run = json.loads((run_dir / "run.json").read_text())
+    assert run["batch"]["run_nonce"] == batch_json["run_nonce"] == NONCE
     assert run["batch"]["arms"]["id"] == ARMS_ID
     assert run["batch"]["arms"]["request_counts"]["succeeded"] == 2
     assert run["batch"]["poll"]["polls"] == 3
@@ -702,3 +715,56 @@ def test_batch_run_refuses_nonpositive_poll_interval_before_any_spend(tmp_path, 
             )
     assert fake_http.create_posts == []
     assert not (tmp_path / "state" / "runs" / "r0").exists()
+
+
+def test_sibling_batch_cannot_replay_the_first_runs_answers(tmp_path, monkeypatch, fake_http, no_sleep):
+    # Exercise two real prefix generations, outside the fixed-id scripts above.
+    monkeypatch.setattr(batch_mod, "uuid4", uuid4)
+    args = ["run", str(_write_suite(tmp_path, n=1)), "--incumbent", "claude-sonnet-5-5",
+            "--candidate", "claude-haiku-5-5", "--cap", "5", "--prices", str(_write_prices(tmp_path)),
+            "--batch", "--name"]
+    for bid in ("first", "second"):
+        fake_http.create_responses.append(_batch_obj(bid, "in_progress", {"processing": 2}))
+        fake_http.status_sequences[bid] = [_batch_obj(bid, "ended", {"succeeded": 2})]
+
+    def replay(bid):
+        if bid == "first":
+            rows = []
+            for r in fake_http.create_posts[0]["requests"]:
+                row = json.loads(_succeeded_line("unused", "first run"))
+                row["custom_id"] = r["custom_id"]
+                rows.append(json.dumps(row))
+            fake_http.results["first"] = "\n".join(rows)
+        fake_http.results[bid] = fake_http.results["first"]
+
+    fake_http.on_get = replay
+    assert _run_cli(tmp_path, monkeypatch, args + ["one"]) == 0
+    assert _run_cli(tmp_path, monkeypatch, args + ["two"]) == 1
+    ids = [{r["custom_id"] for r in post["requests"]} for post in fake_http.create_posts]
+    assert len(ids) == 2 and ids[0].isdisjoint(ids[1])
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", cid) for cid in ids[0] | ids[1])
+    run_dir = tmp_path / ".pinbench" / "runs" / "two"
+    assert not (run_dir / "run.json").exists()
+    receipt = (run_dir / "batch.json").read_bytes()
+    assert json.loads(receipt)["arms"]["id"] == "second"
+    assert _run_cli(tmp_path, monkeypatch, args + ["two"]) == 2
+    assert len(fake_http.create_posts) == 2 and (run_dir / "batch.json").read_bytes() == receipt
+
+
+def test_uncertain_arm_create_keeps_the_prefix_and_blocks_same_name(tmp_path, monkeypatch, fake_http, no_sleep):
+    receipt = tmp_path / ".pinbench" / "runs" / "uncertain" / "batch.json"
+    posted = []
+
+    def lost_response(requests, api_key):
+        posted.append(requests)
+        assert all(r["custom_id"].startswith(json.loads(receipt.read_text())["run_nonce"] + "-") for r in requests)
+        raise anthropic_provider.BatchError("connection dropped after submit")
+
+    monkeypatch.setattr(anthropic_provider, "create_batch", lost_response)
+    args = ["run", str(_write_suite(tmp_path, n=1)), "--incumbent", "claude-sonnet-5-5",
+            "--candidate", "claude-haiku-5-5", "--cap", "5", "--prices", str(_write_prices(tmp_path)),
+            "--batch", "--name", "uncertain"]
+    assert _run_cli(tmp_path, monkeypatch, args) == 1
+    assert json.loads(receipt.read_text())["arms"]["id"] is None
+    assert _run_cli(tmp_path, monkeypatch, args) == 2
+    assert len(posted) == 1
