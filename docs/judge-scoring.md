@@ -56,8 +56,8 @@ How the judge is run:
   (`pinbench plan` prints a third `judge` line). A judge id equal to either arm's id is refused
   unless you pass `--allow-self-judge`. When `judge_batch.spend_basis` is
   `reserved_estimate`, each pending judge call's `cost_usd` is its share of the estimate
-  in `spent_usd.judge`. There is no confirmed bill yet. Skipped calls cost zero. When reusing an
-  incumbent, count only candidate calls toward this run's spend. The incumbent retains
+  in `spent_usd.judge`. There is no confirmed bill yet. Skipped calls cost zero. When an
+  incumbent is reused, only candidate calls count toward this run's spend. The incumbent retains
   its comparison cost. Collecting the batch on resume replaces the estimates.
 
 Checks a judge suite adds to the verdict:
