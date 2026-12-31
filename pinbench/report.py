@@ -182,6 +182,10 @@ def render_markdown(run: dict, suite, result: verdict_mod.Verdict) -> str:
         lines.append(f"> {reuse_line}")
         lines.append("")
     lines.append(result.rule_text)
+    notes_lines = _judge_notes_markdown(run)
+    if notes_lines:
+        lines.append("")
+        lines.extend(notes_lines)
     return "\n".join(lines) + "\n"
 
 
@@ -305,6 +309,69 @@ def _judge_calls_line(run: dict) -> Optional[str]:
     judged = scoring_mod.judge_judged_count(run)
     skipped = scoring_mod.judge_skipped_count(run)
     return f"judge calls: {judged} judged, {skipped} skipped (truncated/error)"
+
+
+def _escape_md_cell(text: str) -> str:
+    return " ".join(str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")).replace("|", "\\|").strip()
+
+
+def _judge_notes_markdown(run: dict) -> list[str]:
+    """Build the '## Judge notes' markdown table from run.json alone.
+
+    Includes one row per arm for every item where the arms differ on hits or
+    extras, or where either arm has extra > 0. Returns an empty list when no
+    items qualify (or for non-judge runs).
+    """
+    rows: list[str] = []
+    for item in run.get("items") or []:
+        j = item.get("judge")
+        if not isinstance(j, dict):
+            continue
+        inc = j.get("incumbent") or {}
+        cand = j.get("candidate") or {}
+        inc_hit = set(inc.get("hit") or [])
+        cand_hit = set(cand.get("hit") or [])
+        inc_extra = inc.get("extra") or 0
+        cand_extra = cand.get("extra") or 0
+        has_status = bool(
+            inc.get("skipped") or inc.get("error") or cand.get("skipped") or cand.get("error")
+        )
+        if (
+            not has_status
+            and inc_hit == cand_hit
+            and inc_extra == cand_extra
+            and inc_extra == 0
+            and cand_extra == 0
+        ):
+            continue
+        point_ids = [p["id"] for p in (item.get("rubric_points") or []) if isinstance(p, dict) and "id" in p]
+        item_id = _escape_md_cell(item.get("id", ""))
+        for arm in ("incumbent", "candidate"):
+            rec = j.get(arm) or {}
+            if rec.get("skipped"):
+                missed_str = ""
+                extra_str = ""
+                note_str = _escape_md_cell(rec["skipped"])
+            elif rec.get("error"):
+                missed_str = ""
+                extra_str = ""
+                note_str = _escape_md_cell(f"error: {rec['error']}")
+            else:
+                hit_set = set(rec.get("hit") or [])
+                missed = [pid for pid in point_ids if pid not in hit_set]
+                missed_str = _escape_md_cell(", ".join(missed))
+                extra_str = str(rec.get("extra") or 0)
+                note_str = _escape_md_cell(rec.get("notes") or "")
+            rows.append(f"| {item_id} | {arm} | {missed_str} | {extra_str} | {note_str} |")
+    if not rows:
+        return []
+    return [
+        "## Judge notes",
+        "",
+        "| item | arm | missed | extra | note |",
+        "|---|---|---|---|---|",
+        *rows,
+    ]
 
 
 def _ratio(a, b):

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+`report.md` now includes a `## Judge notes` table built solely from `run.json`
+for judge-scored runs, listing each item where the arms differ on hits or extras
+or where either arm has an extra (columns: item, arm, missed point ids, extra
+count, and judge note).
+
 An optional `retired` mapping in the prices file records active redirects with
 their target, effective date and source. Planning refuses a retired pin before
 spending and names the replacement. A retired id cannot also have a price row.

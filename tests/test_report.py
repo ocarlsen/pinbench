@@ -250,6 +250,60 @@ def test_judge_report_json_includes_judge_fields(tmp_path):
     assert payload["judge_prompt_hash"] == run["judge_prompt_hash"]
 
 
+def test_judge_report_markdown_omits_judge_notes_when_all_match_with_zero_extras(tmp_path):
+    suite_path = _judge_suite_path(tmp_path)
+    s = suite.load(suite_path)
+    run = _judge_run(6, suite_path)
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+    assert "## Judge notes" not in md
+
+
+def test_judge_report_markdown_shows_judge_notes_for_diffs_and_extras(tmp_path):
+    suite_path = _judge_suite_path(tmp_path, n=3)
+    s = suite.load(suite_path)
+    run = _judge_run(3, suite_path)
+    # q00: arms differ on hits
+    run["items"][0]["judge"]["candidate"]["hit"] = []
+    run["items"][0]["judge"]["candidate"]["notes"] = "missed main point"
+    # q01: identical hits, both arms have extra > 0 (must still be shown)
+    run["items"][1]["judge"]["incumbent"]["extra"] = 1
+    run["items"][1]["judge"]["incumbent"]["notes"] = "claimed | sixth\nannual"
+    run["items"][1]["judge"]["candidate"]["extra"] = 1
+    run["items"][1]["judge"]["candidate"]["notes"] = "added unsupported date"
+    # q02: identical hits, 0 extras (must NOT be shown)
+
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+
+    assert "## Judge notes" in md
+    assert "| item | arm | missed | extra | note |" in md
+    assert "| q00 | incumbent |  | 0 |  |" in md
+    assert "| q00 | candidate | p0 | 0 | missed main point |" in md
+    assert "| q01 | incumbent |  | 1 | claimed \\| sixth annual |" in md
+    assert "| q01 | candidate |  | 1 | added unsupported date |" in md
+    assert "| q02 |" not in md
+
+
+def test_judge_report_markdown_shows_judge_notes_for_skipped_or_errored_arms(tmp_path):
+    suite_path = _judge_suite_path(tmp_path, n=2)
+    s = suite.load(suite_path)
+    run = _judge_run(2, suite_path)
+    # q00: both arms have empty hits and 0 extras, but candidate was skipped
+    run["items"][0]["judge"]["incumbent"] = {"hit": [], "extra": 0, "notes": "", "error": None}
+    run["items"][0]["judge"]["candidate"] = {"skipped": "skipped: arm error", "hit": [], "extra": 0}
+    # q01: both arms have empty hits and 0 extras, but incumbent has a judge error
+    run["items"][1]["judge"]["incumbent"] = {"hit": [], "extra": 0, "notes": "", "error": "timeout"}
+    run["items"][1]["judge"]["candidate"] = {"hit": [], "extra": 0, "notes": "", "error": None}
+
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+
+    assert "## Judge notes" in md
+    assert "| q00 | candidate |  |  | skipped: arm error |" in md
+    assert "| q01 | incumbent |  |  | error: timeout |" in md
+
+
 def test_judge_report_incomplete_on_judge_error(tmp_path):
     suite_path = _judge_suite_path(tmp_path)
     s = suite.load(suite_path)
