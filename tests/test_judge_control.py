@@ -23,7 +23,7 @@ class _Judge:
     def call(self, model_id, system, user_input, max_tokens, api_key, params=None, timeout=60):
         # Echo back the first `hits` rubric ids named in the prompt.
         ids = [line.split(":")[0].strip("- ").strip() for line in user_input.splitlines() if line.startswith("- ")]
-        body = json.dumps({"hit": ids[: self.hits], "extra": self.extra, "notes": "n"})
+        body = json.dumps({"hit": ids[: self.hits], "false_positive": self.extra, "new_finding": 5, "notes": "n"})
         return providers.Reply(output=body, input_tokens=100, output_tokens=20, latency_ms=1, stop_reason="stop")
 
 

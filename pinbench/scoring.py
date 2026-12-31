@@ -1,4 +1,4 @@
-"""Score a run.json: label agreement, vote tally, judge recall/extra, cost and latency stats.
+"""Score a run.json: label agreement, vote tally, judge recall and counts, cost and latency stats.
 
 Refuses to do: treat an arm's error as anything but a miss for labels and an exclusion
 from latency stats; refuses an unknown normalize step name; refuses to call a truncated
@@ -9,7 +9,9 @@ scored separately, never averaged away). A judge call that was never made (skipp
 the arm's own output errored, was empty, or was truncated) is scored like a judge error in
 judge_recall (points kept, zero hits: an ungraded output earns nothing) and excluded from
 judge_extra_mean, but is never a judge error in judge_error_count -- a skip is a different
-thing from a judge that was called and then errored.
+thing from a judge that was called and then errored. Refuses a run whose judge records mix the
+split counts (false_positive, new_finding) with the old single "extra" count, or carry only
+half of the split pair, and a scored record whose count is not a non-negative integer.
 """
 
 from __future__ import annotations
@@ -163,20 +165,75 @@ def judge_recall(run: dict, arm: str) -> JudgeRecall:
     return JudgeRecall(hits=hits, points=points)
 
 
-def judge_extra_mean(run: dict, arm: str) -> Optional[float]:
-    """Mean "extra" (spurious findings) count over items the judge actually scored for this
-    arm; None when nothing was scored. Items with a judge error, or whose judge call was
-    skipped (see judge_recall), are excluded, same as a latency stat excludes an arm error.
+def is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def judge_count_format(run: dict) -> Optional[str]:
+    """"split" (false_positive and new_finding), "legacy" (the single "extra"), or None when
+    the run has no judge records. Read from the keys on every record, errored and skipped
+    slots included. Raises ValueError rather than let two kinds of count be averaged.
     """
+    found = None
+    for item in run["items"]:
+        judge = item.get("judge") or {}
+        for arm in ("incumbent", "candidate"):
+            record = judge.get(arm)
+            if record is None:
+                continue
+            keys = {k for k in ("extra", "false_positive", "new_finding") if k in record}
+            if keys == {"false_positive", "new_finding"}:
+                kind = "split"
+            elif keys == {"extra"}:
+                kind = "legacy"
+            else:
+                raise ValueError(
+                    f"item '{item.get('id')}', {arm}: judge record has count keys {sorted(keys)}; "
+                    "expected 'false_positive' and 'new_finding', or only 'extra'"
+                )
+            if found not in (None, kind):
+                raise ValueError(
+                    f"item '{item.get('id')}', {arm}: judge record uses the {kind} counts but earlier "
+                    f"records use the {found} counts; they are not comparable"
+                )
+            found = kind
+    return found
+
+
+def _judge_count_mean(run: dict, arm: str, key: str) -> Optional[float]:
     values = []
     for item in run["items"]:
         judge = item.get("judge") or {}
         arm_result = judge.get(arm)
         if arm_result and not arm_result.get("error") and not arm_result.get("skipped"):
-            values.append(arm_result.get("extra", 0))
+            value = arm_result.get(key)
+            if not is_count(value):
+                raise ValueError(
+                    f"item '{item.get('id')}', {arm}: judge count '{key}' must be a non-negative integer, got {value!r}"
+                )
+            values.append(value)
     if not values:
         return None
     return sum(values) / len(values)
+
+
+def judge_extra_mean(run: dict, arm: str) -> Optional[float]:
+    """Mean of the count that feeds the judge_extra check ("false_positive", or "extra" on a
+    legacy run) over items the judge actually scored for this arm; None when nothing was
+    scored. Items with a judge error, or whose judge call was skipped (see judge_recall), are
+    excluded, same as a latency stat excludes an arm error.
+    """
+    key = "extra" if judge_count_format(run) == "legacy" else "false_positive"
+    return _judge_count_mean(run, arm, key)
+
+
+def judge_new_finding_mean(run: dict, arm: str) -> Optional[float]:
+    """Mean "new_finding" count (correct, not on the rubric): reported, never scored. None on
+    a legacy run, or when nothing was scored.
+    """
+    if judge_count_format(run) != "split":
+        return None
+    return _judge_count_mean(run, arm, "new_finding")
 
 
 def judge_error_count(run: dict) -> int:

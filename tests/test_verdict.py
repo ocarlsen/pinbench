@@ -1,3 +1,5 @@
+import pytest
+
 from pinbench import suite as suite_mod
 from pinbench import verdict
 
@@ -400,3 +402,53 @@ def test_tolerated_truncation_cannot_lift_recall_by_shrinking_the_denominator():
     assert "(10/12)" in recall_check.detail
     assert not recall_check.passed
     assert result.verdict == "HOLD"
+
+
+# --- split judge counts --------------------------------------------------------------------
+
+def _split_item(item_id, inc_fp=0, cand_fp=0, inc_new=0, cand_new=0):
+    item = _judge_item(item_id, ["p1", "p2"], ["p1", "p2"])
+    for arm, fp, new in (("incumbent", inc_fp, inc_new), ("candidate", cand_fp, cand_new)):
+        record = item["judge"][arm]
+        del record["extra"]
+        record.update(false_positive=fp, new_finding=new)
+    return item
+
+
+def _extra_check(result):
+    return [c for c in result.checks if c.name == "judge_extra"][0]
+
+
+def test_false_positives_beyond_tolerance_hold():
+    run = _judge_run([_split_item(f"r{i}", cand_fp=1) for i in range(6)])
+    result = verdict.decide(run, FakeSuite(labels="judge", min_items=6, extra_tol=0.5))
+    assert result.verdict == "HOLD"
+    assert _extra_check(result).detail == "candidate false positives 1.00/item vs incumbent 0.00/item; tolerance 0.5/item; FAIL"
+    assert "0.5 false positives per item" in result.rule_text
+
+
+def test_many_new_findings_are_never_penalized():
+    run = _judge_run([_split_item(f"r{i}", cand_new=9) for i in range(6)])
+    result = verdict.decide(run, FakeSuite(labels="judge", min_items=6, extra_tol=0.0))
+    assert result.verdict == "RECOMMEND"
+    assert _extra_check(result).passed
+
+
+def test_legacy_run_keeps_its_verdict_and_strings():
+    run = _judge_run([_judge_item(f"r{i}", ["p1", "p2"], ["p1", "p2"], cand_extra=3) for i in range(6)])
+    result = verdict.decide(run, FakeSuite(labels="judge", min_items=6, extra_tol=0.5))
+    assert result.verdict == "HOLD"
+    assert _extra_check(result).detail == "candidate extra 3.00/item vs incumbent 0.00/item; tolerance 0.5/item; FAIL"
+    assert "0.5 extra findings per item" in result.rule_text
+
+
+@pytest.mark.parametrize("stopped_early", [False, True])
+def test_mixed_or_half_keyed_run_is_refused_even_when_incomplete(stopped_early):
+    s = FakeSuite(labels="judge", min_items=6)
+    mixed = [_split_item(f"r{i}") for i in range(5)] + [_judge_item("r5", ["p1"], ["p1"])]
+    with pytest.raises(ValueError, match="not comparable"):
+        verdict.decide(_judge_run(mixed, stopped_early=stopped_early), s)
+    half = [_split_item(f"r{i}") for i in range(6)]
+    del half[2]["judge"]["candidate"]["new_finding"]
+    with pytest.raises(ValueError, match="item 'r2', candidate"):
+        verdict.decide(_judge_run(half, stopped_early=stopped_early), s)

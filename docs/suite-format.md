@@ -12,7 +12,7 @@ A suite is a frozen set of inputs in `suite.yaml` (or `.json` with the same keys
   `votes: required | optional | none`
 - `policy`: the decision rule's knobs, including `max_truncated` (truncated outputs tolerated
   per arm before the verdict refuses to call the run complete; default 0) and, for judge
-  suites, `recall_tolerance_points` and `extra_tolerance` (see [Judge scoring](judge-scoring.md))
+  suites, `recall_tolerance_points` and `extra_tolerance` (false positives per item; see [Judge scoring](judge-scoring.md))
 - `items`: each with an `id`, an `input`, and an optional `expect`
 
 Either every item has `expect` or none do. The exception is `scoring.labels: judge`, where
@@ -26,5 +26,5 @@ Four example suites ship in `examples/suites/`:
 |---|---|---|
 | `capitals.yaml` | 12 labeled, world capitals | exact match |
 | `summaries.yaml` | 10 unlabeled, short synthetic paragraphs | vote-only |
-| `summaries-facts.yaml` | the same 10 paragraphs, three key facts each | fixed judge model (recall of key facts, unsupported claims as extras) |
+| `summaries-facts.yaml` | the same 10 paragraphs, three key facts each | fixed judge model (recall of key facts, unsupported claims as false positives) |
 | `review.yaml` | 6 synthetic code/config snippets, one planted defect and a decoy each | fixed judge model |

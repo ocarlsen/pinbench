@@ -21,9 +21,7 @@ judge:
     against the given rubric points only; each point describes one planted defect in the
     artifact. A response satisfies a point when it clearly identifies that specific defect,
     even in different words -- a vague "this looks wrong" without naming the actual problem
-    does not count. Count any OTHER real defect the response raises, beyond the rubric
-    points, as an extra finding; do not count stylistic nitpicks or restating the task as
-    extra findings.
+    does not count.
 items:
   - id: r01
     input: |

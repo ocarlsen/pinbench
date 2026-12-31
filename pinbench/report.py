@@ -116,6 +116,9 @@ def render_text(run: dict, suite, result: verdict_mod.Verdict) -> str:
     batch_line = _batch_line(run)
     if batch_line:
         lines.append(batch_line)
+    counts_line = _judge_counts_line(run)
+    if counts_line:
+        lines.append(counts_line)
     for arm in ("incumbent", "candidate"):
         errs = scoring_mod.error_count(run, arm)
         if errs:
@@ -166,6 +169,9 @@ def render_markdown(run: dict, suite, result: verdict_mod.Verdict) -> str:
     batch_line = _batch_line(run)
     if batch_line:
         lines.append(f"- {batch_line}")
+    counts_line = _judge_counts_line(run)
+    if counts_line:
+        lines.append(f"- {counts_line}")
     lines.append("")
     lines.append("## Checks")
     lines.append("")
@@ -186,6 +192,7 @@ def render_markdown(run: dict, suite, result: verdict_mod.Verdict) -> str:
 
 
 def render_json(run: dict, suite, result: verdict_mod.Verdict) -> str:
+    count_format = scoring_mod.judge_count_format(run)
     payload = {
         "run_name": run["run_name"],
         "incumbent": run["incumbent"],
@@ -200,6 +207,12 @@ def render_json(run: dict, suite, result: verdict_mod.Verdict) -> str:
         # A reuse run counts only the judge calls made this run (candidate); see _judge_calls_line.
         "judge_calls_judged": scoring_mod.judge_judged_count(run, "candidate" if run.get("reused_incumbent") else None) if run.get("judge_model") else None,
         "judge_calls_skipped": scoring_mod.judge_skipped_count(run, "candidate" if run.get("reused_incumbent") else None) if run.get("judge_model") else None,
+        "judge_count_format": count_format,
+        "judge_false_positive_mean": {
+            arm: scoring_mod.judge_extra_mean(run, arm) if count_format == "split" else None
+            for arm in ("incumbent", "candidate")
+        },
+        "judge_new_finding_mean": {arm: scoring_mod.judge_new_finding_mean(run, arm) for arm in ("incumbent", "candidate")},
         "spent_usd": run["spent_usd"],
         "estimate_usd": run["estimate_usd"],
         "reused_incumbent": run.get("reused_incumbent"),
@@ -305,6 +318,24 @@ def _judge_calls_line(run: dict) -> Optional[str]:
     judged = scoring_mod.judge_judged_count(run)
     skipped = scoring_mod.judge_skipped_count(run)
     return f"judge calls: {judged} judged, {skipped} skipped (truncated/error)"
+
+
+def _judge_counts_line(run: dict) -> Optional[str]:
+    """The new-finding means for a split judge run, a comparability warning for a legacy one,
+    else None."""
+    count_format = scoring_mod.judge_count_format(run)
+    if count_format is None:
+        return None
+    if count_format == "legacy":
+        return (
+            'judge counts: recorded with the old single "extra" count, which could include real '
+            "findings; not comparable to runs with the split counts"
+        )
+    parts = []
+    for arm in ("incumbent", "candidate"):
+        mean = scoring_mod.judge_new_finding_mean(run, arm)
+        parts.append(f"{arm} " + ("n/a" if mean is None else f"{mean:.2f}/item"))
+    return "new findings (reported, not scored): " + ", ".join(parts)
 
 
 def _ratio(a, b):

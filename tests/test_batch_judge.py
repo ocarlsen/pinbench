@@ -35,8 +35,8 @@ GEMINI = "gemini-4-carbon"
 JUDGE_DEFAULTS = {"thinking": {"type": "between_tools"}}
 
 
-def _verdict(i, extra=1, notes="fine"):
-    return json.dumps({"hit": [f"p{i}"], "extra": extra, "notes": notes})
+def _verdict(i, false_positive=1, notes="fine", new_finding=0):
+    return json.dumps({"hit": [f"p{i}"], "false_positive": false_positive, "new_finding": new_finding, "notes": notes})
 
 
 VERDICT = _verdict(0)
@@ -68,11 +68,11 @@ def _args(suite_path, prices_path, *extra, incumbent="claude-sonnet-5-5", candid
             "--cap", "5.0", "--prices", str(prices_path), "--name", name, *extra]
 
 
-def _judge_lines(n, arms=("incumbent", "candidate"), input_tokens=100, output_tokens=10, extra=1, notes="fine", per_arm=None):
-    """`per_arm` {arm: (extra, notes)} gives the two arms different verdicts."""
+def _judge_lines(n, arms=("incumbent", "candidate"), input_tokens=100, output_tokens=10, false_positive=1, notes="fine", per_arm=None, new_finding=0):
+    """`per_arm` {arm: (false_positive, notes)} gives the two arms different verdicts."""
     def text(i, arm):
-        e, nt = (per_arm or {}).get(arm, (extra, notes))
-        return _verdict(i, e, nt)
+        fp, nt = (per_arm or {}).get(arm, (false_positive, notes))
+        return _verdict(i, fp, nt, new_finding)
 
     return "\n".join(
         _succeeded_line(f"{i:04d}-judge-{arm}", text(i, arm), input_tokens=input_tokens, output_tokens=output_tokens, model=JUDGE)
@@ -372,7 +372,7 @@ def _source_then_reuse(tmp_path, monkeypatch, fake_http):
     judge records against a haiku candidate, also --batch-judge."""
     prices_path = _prices_file(tmp_path)
     suite_path = _suite_file(tmp_path)
-    _script_judge_batch(fake_http, input_tokens=200, output_tokens=20, extra=3, notes="source")
+    _script_judge_batch(fake_http, input_tokens=200, output_tokens=20, false_positive=3, notes="source", new_finding=5)
     assert _run_cli(tmp_path, monkeypatch, _args(suite_path, prices_path, "--batch-judge", name="src")) == 0
     fake_http.create_posts.clear()
     _script_judge_batch(fake_http, batch_id="msgbatch_judge2", arms=("candidate",))
@@ -389,7 +389,7 @@ def test_reuse_incumbent_batches_only_candidate_judge_calls(tmp_path, monkeypatc
     assert new["judge_batch"]["id"] == "msgbatch_judge2"
     for i in range(2):
         carried = new["items"][i]["judge"]["incumbent"]
-        assert carried["extra"] == 3 and carried["notes"] == "source"
+        assert carried["false_positive"] == 3 and carried["new_finding"] == 5 and carried["notes"] == "source"
         assert carried["reused_cost_usd"] == src["items"][i]["judge"]["incumbent"]["cost_usd"]
         assert new["items"][i]["judge"]["candidate"]["notes"] == "fine"
     assert new["spent_usd"]["judge"] == pytest.approx(sum(i["judge"]["candidate"]["cost_usd"] for i in new["items"]))
@@ -754,8 +754,8 @@ def test_each_arm_gets_its_own_verdict(tmp_path, monkeypatch, fake_http, gemini_
     fake_http.results[JUDGE_BATCH] = _judge_lines(2, per_arm={"incumbent": (1, "inc-note"), "candidate": (2, "cand-note")})
     assert _run_default(tmp_path, monkeypatch) == 0
     for item in _load(tmp_path)["items"]:
-        assert (item["judge"]["incumbent"]["extra"], item["judge"]["incumbent"]["notes"]) == (1, "inc-note")
-        assert (item["judge"]["candidate"]["extra"], item["judge"]["candidate"]["notes"]) == (2, "cand-note")
+        assert (item["judge"]["incumbent"]["false_positive"], item["judge"]["incumbent"]["notes"]) == (1, "inc-note")
+        assert (item["judge"]["candidate"]["false_positive"], item["judge"]["candidate"]["notes"]) == (2, "cand-note")
 
 
 def test_judge_results_are_charged_against_the_cap(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep, capsys):
@@ -802,12 +802,12 @@ def test_batch_source_reused_under_batch_judge(tmp_path, monkeypatch, fake_http,
     assert sorted(r["custom_id"] for r in fake_http.create_posts[0]["requests"]) == [wire("0000-judge-candidate"), wire("0001-judge-candidate")]
     for i in range(2):
         carried = new["items"][i]["judge"]["incumbent"]
-        assert (carried["extra"], carried["notes"]) == (3, "src-inc")
+        assert (carried["false_positive"], carried["notes"]) == (3, "src-inc")
         # the source's judge was batch-priced (x0.5): back to the sync price
         assert carried["cost_usd"] == pytest.approx(src["items"][i]["judge"]["incumbent"]["cost_usd"] / 0.5)
         # the source's arm was batch-priced too: repriced from tokens at this run's sync rate
         assert new["items"][i]["incumbent"]["cost_usd"] == pytest.approx((10 * 2.0 + 5 * 10.0) / 1e6)
-        assert (new["items"][i]["judge"]["candidate"]["extra"], new["items"][i]["judge"]["candidate"]["notes"]) == (9, "new-cand")
+        assert (new["items"][i]["judge"]["candidate"]["false_positive"], new["items"][i]["judge"]["candidate"]["notes"]) == (9, "new-cand")
 
 
 @pytest.mark.parametrize("bad", ["other-run", "mixed", "unprefixed", "empty", "non-object", "wrong-poll", "wrong-stage"])
@@ -845,3 +845,25 @@ def test_partial_judge_results_still_mark_only_the_missing_slot(tmp_path, monkey
     assert jb["status"] == "ended"
     assert jb["results"][wire("0000-judge-incumbent")]["type"] == "missing"
     assert sum(r["type"] == "succeeded" for r in jb["results"].values()) == 3
+
+
+# --- split judge counts on the batched judge ------------------------------------------------
+
+def test_batched_judge_records_both_counts(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
+    _script_judge_batch(fake_http, false_positive=2, new_finding=7)
+    assert _run_default(tmp_path, monkeypatch) == 0
+    for item in _load(tmp_path)["items"]:
+        for arm in ("incumbent", "candidate"):
+            rec = item["judge"][arm]
+            assert (rec["false_positive"], rec["new_finding"]) == (2, 7) and "extra" not in rec
+
+
+def test_pending_batched_judge_slots_have_null_counts(tmp_path, monkeypatch, fake_http, gemini_env, no_sleep):
+    fake_http.create_responses.append(_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4}))
+    fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "in_progress", {"processing": 4})]
+    args = _args(_suite_file(tmp_path), _prices_file(tmp_path), "--batch-judge", "--poll-interval", "1", "--max-wait", "1")
+    assert _run_cli(tmp_path, monkeypatch, args) == 5
+    for item in _load(tmp_path)["items"]:
+        for arm in ("incumbent", "candidate"):
+            rec = item["judge"][arm]
+            assert rec["false_positive"] is None and rec["new_finding"] is None and "extra" not in rec

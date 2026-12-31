@@ -70,10 +70,11 @@ def test_pick_call_order_is_a_permutation_of_both_arms():
 
 
 def test_parse_response_accepts_valid_json():
-    raw = json.dumps({"hit": ["bug-a"], "extra": 1, "notes": "found bug a"})
+    raw = json.dumps({"hit": ["bug-a"], "false_positive": 1, "new_finding": 3, "notes": "found bug a"})
     outcome = judge.parse_response(raw, valid_ids=["bug-a", "bug-b"])
     assert outcome.hit == ["bug-a"]
-    assert outcome.extra == 1
+    assert outcome.false_positive == 1
+    assert outcome.new_finding == 3
     assert outcome.notes == "found bug a"
 
 
@@ -83,32 +84,55 @@ def test_parse_response_rejects_not_json():
 
 
 def test_parse_response_rejects_unknown_hit_id():
-    raw = json.dumps({"hit": ["not-a-real-point"], "extra": 0, "notes": ""})
+    raw = json.dumps({"hit": ["not-a-real-point"], "false_positive": 0, "new_finding": 0, "notes": ""})
     with pytest.raises(judge.JudgeParseError, match="unknown rubric point"):
         judge.parse_response(raw, valid_ids=["bug-a"])
 
 
-def test_parse_response_rejects_bad_extra_type():
-    raw = json.dumps({"hit": [], "extra": "two", "notes": ""})
-    with pytest.raises(judge.JudgeParseError):
-        judge.parse_response(raw, valid_ids=["bug-a"])
+COUNTS = ["false_positive", "new_finding"]
 
 
-def test_parse_response_rejects_negative_extra():
-    raw = json.dumps({"hit": [], "extra": -1, "notes": ""})
-    with pytest.raises(judge.JudgeParseError):
-        judge.parse_response(raw, valid_ids=["bug-a"])
+def _counts_reply(**override):
+    return json.dumps({"hit": [], "false_positive": 0, "new_finding": 0, "notes": "", **override})
 
 
-def test_parse_response_rejects_bool_as_extra():
-    # bool is a subclass of int in Python; a judge sending true/false for "extra" is malformed.
-    raw = json.dumps({"hit": [], "extra": True, "notes": ""})
-    with pytest.raises(judge.JudgeParseError):
-        judge.parse_response(raw, valid_ids=["bug-a"])
+@pytest.mark.parametrize("field", COUNTS)
+def test_parse_response_rejects_bad_count_type(field):
+    with pytest.raises(judge.JudgeParseError, match=f"'{field}' must be"):
+        judge.parse_response(_counts_reply(**{field: "two"}), valid_ids=["bug-a"])
+
+
+@pytest.mark.parametrize("field", COUNTS)
+def test_parse_response_rejects_negative_count(field):
+    with pytest.raises(judge.JudgeParseError, match=f"'{field}' must be"):
+        judge.parse_response(_counts_reply(**{field: -1}), valid_ids=["bug-a"])
+
+
+@pytest.mark.parametrize("field", COUNTS)
+def test_parse_response_rejects_bool_as_count(field):
+    # bool is a subclass of int in Python; a judge sending true/false for a count is malformed.
+    with pytest.raises(judge.JudgeParseError, match=f"'{field}' must be"):
+        judge.parse_response(_counts_reply(**{field: True}), valid_ids=["bug-a"])
+
+
+@pytest.mark.parametrize("field", COUNTS)
+def test_parse_response_rejects_missing_count(field):
+    data = json.loads(_counts_reply())
+    del data[field]
+    with pytest.raises(judge.JudgeParseError, match=f"'{field}' is missing"):
+        judge.parse_response(json.dumps(data), valid_ids=["bug-a"])
+
+
+def test_old_reply_shape_is_a_judge_error():
+    s, item = _judge_suite()
+    raw = json.dumps({"hit": ["bug-a"], "extra": 1, "notes": "old"})
+    outcome = judge.interpret_reply(_reply(output=raw), item, s)
+    assert "'false_positive' is missing" in outcome.error
+    assert outcome.false_positive is None and outcome.new_finding is None
 
 
 def test_parse_response_rejects_missing_notes():
-    raw = json.dumps({"hit": [], "extra": 0})
+    raw = json.dumps({"hit": [], "false_positive": 0, "new_finding": 0})
     with pytest.raises(judge.JudgeParseError):
         judge.parse_response(raw, valid_ids=["bug-a"])
 
@@ -136,20 +160,21 @@ def test_judge_output_malformed_json_is_a_judge_error(monkeypatch):
 
 def test_judge_output_valid_reply_parses(monkeypatch):
     s, item = _judge_suite()
-    raw = json.dumps({"hit": ["bug-a", "bug-b"], "extra": 2, "notes": "both found, plus extras"})
+    raw = json.dumps({"hit": ["bug-a", "bug-b"], "false_positive": 2, "new_finding": 4, "notes": "both found, plus extras"})
     adapter = _FakeJudgeAdapter([_reply(output=raw)])
     monkeypatch.setattr(providers, "route", lambda model_id: adapter)
 
     outcome, reply = judge.judge_output("judge-model", item, s, "output text", "key")
     assert outcome.error is None
     assert outcome.hit == ["bug-a", "bug-b"]
-    assert outcome.extra == 2
+    assert outcome.false_positive == 2
+    assert outcome.new_finding == 4
 
 
 def test_run_judge_stage_judges_both_arms_and_charges_meter(monkeypatch):
     s, item = _judge_suite()
-    raw_hit_a = json.dumps({"hit": ["bug-a"], "extra": 0, "notes": ""})
-    raw_hit_both = json.dumps({"hit": ["bug-a", "bug-b"], "extra": 1, "notes": ""})
+    raw_hit_a = json.dumps({"hit": ["bug-a"], "false_positive": 0, "new_finding": 0, "notes": ""})
+    raw_hit_both = json.dumps({"hit": ["bug-a", "bug-b"], "false_positive": 1, "new_finding": 0, "notes": ""})
     adapter = _FakeJudgeAdapter([_reply(output=raw_hit_a), _reply(output=raw_hit_both)])
     monkeypatch.setattr(providers, "route", lambda model_id: adapter)
 
@@ -169,7 +194,7 @@ def test_run_judge_stage_judges_both_arms_and_charges_meter(monkeypatch):
 
 def test_run_judge_stage_stops_early_when_cap_hit(monkeypatch):
     s, item = _judge_suite()
-    adapter = _FakeJudgeAdapter([_reply(output=json.dumps({"hit": [], "extra": 0, "notes": ""}))])
+    adapter = _FakeJudgeAdapter([_reply(output=json.dumps({"hit": [], "false_positive": 0, "new_finding": 0, "notes": ""}))])
     monkeypatch.setattr(providers, "route", lambda model_id: adapter)
 
     price = _price(input_rate=1_000_000.0, output_rate=1_000_000.0)  # first call alone exceeds the cap
@@ -206,7 +231,7 @@ def test_run_judge_stage_never_calls_the_judge_on_a_truncated_arm(monkeypatch):
     # spending a real judge call on a review that scoring.is_truncated already makes the
     # run's verdict INCOMPLETE over.
     s, item = _judge_suite()
-    adapter = _FakeJudgeAdapter([_reply(output=json.dumps({"hit": ["bug-a"], "extra": 0, "notes": "fine"}))])
+    adapter = _FakeJudgeAdapter([_reply(output=json.dumps({"hit": ["bug-a"], "false_positive": 0, "new_finding": 0, "notes": "fine"}))])
     monkeypatch.setattr(providers, "route", lambda model_id: adapter)
 
     meter = cost.CostMeter(cap_usd=1.0)
@@ -229,7 +254,7 @@ def test_run_judge_stage_never_calls_the_judge_on_a_truncated_arm(monkeypatch):
 
 def test_run_judge_stage_never_calls_the_judge_on_an_errored_arm(monkeypatch):
     s, item = _judge_suite()
-    adapter = _FakeJudgeAdapter([_reply(output=json.dumps({"hit": ["bug-a"], "extra": 0, "notes": "fine"}))])
+    adapter = _FakeJudgeAdapter([_reply(output=json.dumps({"hit": ["bug-a"], "false_positive": 0, "new_finding": 0, "notes": "fine"}))])
     monkeypatch.setattr(providers, "route", lambda model_id: adapter)
 
     meter = cost.CostMeter(cap_usd=1.0)
@@ -283,7 +308,7 @@ def test_judge_output_truncated_reply_is_a_judge_error_even_if_fragment_parses(m
     # A reply cut off at the ceiling is never parsed: even a fragment that happens to be
     # valid JSON is not the judge's finished answer.
     s, item = _judge_suite()
-    raw = json.dumps({"hit": ["bug-a"], "extra": 0, "notes": "cut"})
+    raw = json.dumps({"hit": ["bug-a"], "false_positive": 0, "new_finding": 0, "notes": "cut"})
     adapter = _FakeJudgeAdapter([providers.Reply(output=raw, input_tokens=10, output_tokens=1024, latency_ms=5, stop_reason="max_tokens")])
     monkeypatch.setattr(providers, "route", lambda model_id: adapter)
     outcome, _reply = judge.judge_output("judge-model", item, s, "some output", api_key="k")
@@ -301,7 +326,7 @@ def test_run_judge_stage_sends_the_judge_models_request_defaults(monkeypatch):
     class _Adapter:
         def call(self, model_id, system, user_input, max_tokens, api_key, params=None, timeout=60):
             seen.append(params)
-            return _reply(output=json.dumps({"hit": [], "extra": 0, "notes": "ok"}))
+            return _reply(output=json.dumps({"hit": [], "false_positive": 0, "new_finding": 0, "notes": "ok"}))
 
     monkeypatch.setattr(providers, "route", lambda model_id: _Adapter())
     price = prices.PriceRow(model="judge-model", input=1.0, output=2.0, source="https://x", request_defaults={"thinking": {"type": "disabled"}})

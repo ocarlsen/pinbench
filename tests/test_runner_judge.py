@@ -59,7 +59,7 @@ def _register_judge_replies(fake_adapter, s, judge_model):
     for item in s.items:
         echoed_output = f"echo:{item.input}"
         _system, user = judge.build_messages(item, s, echoed_output)
-        raw = json.dumps({"hit": [p.id for p in item.rubric_points], "extra": 0, "notes": "ok"})
+        raw = json.dumps({"hit": [p.id for p in item.rubric_points], "false_positive": 0, "new_finding": 0, "notes": "ok"})
         fake_adapter.set_reply(judge_model, user, providers.Reply(output=raw, input_tokens=5, output_tokens=5, latency_ms=1, error=None))
 
 
@@ -122,7 +122,7 @@ def test_run_stops_early_mid_judge_stage_without_losing_arm_output(tmp_path, fak
     for item in s.items:
         echoed_output = f"echo:{item.input}"
         _system, user = judge.build_messages(item, s, echoed_output)
-        raw = json.dumps({"hit": [], "extra": 0, "notes": "ok"})
+        raw = json.dumps({"hit": [], "false_positive": 0, "new_finding": 0, "notes": "ok"})
         fake_adapter.set_reply(
             "claude-judge", user, providers.Reply(output=raw, input_tokens=2_000_000, output_tokens=2_000_000, latency_ms=1, error=None)
         )
@@ -298,3 +298,29 @@ def test_cli_timeout_flag_reaches_adapter(tmp_path, fake_adapter, monkeypatch):
                    "--name", "tcli", "--timeout", "600"])
     assert rc == 0
     assert fake_adapter.timeouts == [600] * 4
+
+
+def test_live_run_records_both_counts_and_null_for_skipped_and_errored_slots(tmp_path, fake_adapter):
+    s = _judge_suite(tmp_path, n=2)
+    p = _prices(tmp_path)
+    fake_adapter.set_reply(
+        INC_ID, "Q0?",
+        providers.Reply(output="cut off", input_tokens=5, output_tokens=16, latency_ms=1, error=None, stop_reason="max_tokens"),
+    )
+    replies = {
+        "Q0?": {"hit": [], "false_positive": 2, "new_finding": 3, "notes": "ok"},
+        "Q1?": {"hit": [], "extra": 1, "notes": "old shape"},
+    }
+    for item in s.items:
+        _system, user = judge.build_messages(item, s, f"echo:{item.input}")
+        fake_adapter.set_reply("claude-judge", user, providers.Reply(output=json.dumps(replies[item.input]), input_tokens=5, output_tokens=5, latency_ms=1, error=None))
+
+    record = runner.run(s, INC_ID, CAND_ID, p, cap_usd=1.0, state_dir=tmp_path / "state", suite_path="x", name="counts")
+
+    q0, q1 = record["items"]
+    assert (q0["judge"]["candidate"]["false_positive"], q0["judge"]["candidate"]["new_finding"]) == (2, 3)
+    assert q0["judge"]["incumbent"]["skipped"]
+    assert "'false_positive' is missing" in q1["judge"]["candidate"]["error"]
+    for slot in (q0["judge"]["incumbent"], q1["judge"]["incumbent"], q1["judge"]["candidate"]):
+        assert slot["false_positive"] is None and slot["new_finding"] is None
+        assert "extra" not in slot

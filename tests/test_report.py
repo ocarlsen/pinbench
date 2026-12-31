@@ -268,3 +268,56 @@ def test_assert_comparable_refuses_across_different_judge_runs(tmp_path):
     run_b["judge_model"] = "a-different-judge"
     with pytest.raises(judge.JudgeMismatch):
         judge.assert_comparable(run_a, run_b)
+
+
+def _split_judge_run(n, suite_path):
+    run = _judge_run(n, suite_path)
+    for item in run["items"]:
+        for arm, fp, new in (("incumbent", 0, 2), ("candidate", 0, 1)):
+            record = item["judge"][arm]
+            del record["extra"]
+            record.update(false_positive=fp, new_finding=new)
+    return run
+
+
+def _rendered(tmp_path, run_fn):
+    suite_path = _judge_suite_path(tmp_path)
+    s = suite.load(suite_path)
+    run = run_fn(6, suite_path)
+    result = report.build_verdict(run, s, None, None)
+    return {fmt: report.render(run, s, result, fmt=fmt) for fmt in ("text", "md", "json")}
+
+
+def test_split_judge_report_shows_new_findings(tmp_path):
+    out = _rendered(tmp_path, _split_judge_run)
+    line = "new findings (reported, not scored): incumbent 2.00/item, candidate 1.00/item"
+    assert line in out["text"] and f"- {line}" in out["md"]
+    assert "not comparable" not in out["text"] + out["md"]
+    payload = json.loads(out["json"])
+    assert payload["judge_count_format"] == "split"
+    assert payload["judge_false_positive_mean"] == {"incumbent": 0.0, "candidate": 0.0}
+    assert payload["judge_new_finding_mean"] == {"incumbent": 2.0, "candidate": 1.0}
+
+
+def test_split_judge_report_says_na_for_an_arm_with_nothing_scored(tmp_path):
+    def run_fn(n, suite_path):
+        run = _split_judge_run(n, suite_path)
+        for item in run["items"]:
+            item["judge"]["candidate"].update(false_positive=None, new_finding=None, skipped="skipped: arm error")
+        return run
+
+    out = _rendered(tmp_path, run_fn)
+    assert "incumbent 2.00/item, candidate n/a" in out["text"]
+    assert json.loads(out["json"])["judge_new_finding_mean"]["candidate"] is None
+
+
+def test_legacy_judge_report_warns_it_is_not_comparable(tmp_path):
+    out = _rendered(tmp_path, _judge_run)
+    for fmt in ("text", "md"):
+        assert 'recorded with the old single "extra" count' in out[fmt]
+        assert "not comparable to runs with the split counts" in out[fmt]
+        assert "new findings (reported" not in out[fmt]
+    payload = json.loads(out["json"])
+    assert payload["judge_count_format"] == "legacy"
+    assert payload["judge_false_positive_mean"] == {"incumbent": None, "candidate": None}
+    assert payload["judge_new_finding_mean"] == {"incumbent": None, "candidate": None}
