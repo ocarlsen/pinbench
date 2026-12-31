@@ -26,7 +26,7 @@ policy:
   require_votes_when_unlabeled: true
   max_truncated: 0
   recall_tolerance_points: 0.0
-  extra_tolerance: 0.5   # judge suites: false positives per item
+  extra_tolerance: 0.0   # judge suites: false positives per item
 ```
 
 `incumbent`/`candidate` are deliberately not config keys: which two models are compared is a

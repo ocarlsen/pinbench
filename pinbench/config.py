@@ -54,7 +54,7 @@ BUILTIN_DEFAULTS = {
         "require_votes_when_unlabeled": True,
         "max_truncated": 0,
         "recall_tolerance_points": 0.0,
-        "extra_tolerance": 0.5,
+        "extra_tolerance": 0.0,
     },
 }
 

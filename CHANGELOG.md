@@ -11,9 +11,15 @@ judge error.
 
 - `review.yaml` sets `extra_tolerance` to 0.17 (was 0.5): one more false positive than the
   incumbent over its six items, to absorb one judge miscount. The old allowance was larger because
-  the old count included real findings. The built-in default stays 0.5.
+  the old count included real findings.
+- The built-in `extra_tolerance` default is now 0.0 (was 0.5), so new runs of a judge suite that
+  sets no tolerance are held more often: one more false positive than the incumbent is a HOLD. To
+  allow for a judge miscount, set it in the suite or `pinbench.yaml`; a value already set there
+  still applies. Recorded runs that saved their effective policy keep their verdict. A judged run
+  with no `effective_config` in its `run.json` is re-reported with the new default unless its suite
+  sets one.
 - The judge prompt hash changes, so judge runs from before and after are not comparable.
-- Old runs still report with their recorded count and verdict.
+- Old runs still report with their recorded count, and with their verdict except as noted above.
 - An unfinished old judge run, including one with a submitted judge batch, cannot be resumed
   after upgrading, so finish it first.
 - Old judged runs cannot be an incumbent source for `--reuse-incumbent`.

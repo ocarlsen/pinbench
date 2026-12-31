@@ -74,7 +74,10 @@ Checks a judge suite adds to the verdict:
 |---|---|
 | `judge_errors` | INCOMPLETE if nonzero, same as an arm error |
 | `judge_recall` | HOLD unless the candidate is within `policy.recall_tolerance_points` (default 0.0) of the incumbent |
-| `judge_extra` | HOLD unless the candidate's mean false-positive count is no more than `policy.extra_tolerance` (default 0.5 per item) worse than the incumbent's |
+| `judge_extra` | HOLD unless the candidate's mean false-positive count is no more than `policy.extra_tolerance` (default 0.0 per item) worse than the incumbent's |
+
+To allow for one judge miscount, set `extra_tolerance` to 1 divided by the number of items, rounded
+up slightly (0.17 for 6 items, 0.11 for 10): the exact quotient can fail on float rounding.
 
 Cost waiver: a judge strict win (candidate recall strictly better beyond
 `recall_tolerance_points`, with `judge_extra` also passing) waives the cost tolerance on its own

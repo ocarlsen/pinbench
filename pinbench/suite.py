@@ -75,9 +75,9 @@ class Policy:
     # Judge-scoring tolerances (ignored unless scoring.labels == "judge"). recall_tolerance_points
     # mirrors label_tolerance_points: how many recall percentage points the candidate may lag
     # the incumbent and still be non-inferior. extra_tolerance is in mean false positives per item,
-    # not points.
+    # not points. Default 0: the candidate may not make more of them than the incumbent.
     recall_tolerance_points: float = 0.0
-    extra_tolerance: float = 0.5
+    extra_tolerance: float = 0.0
 
 
 @dataclass
