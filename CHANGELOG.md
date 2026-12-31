@@ -9,8 +9,9 @@ now returns `false_positive` (stated defects or claims the input does not suppor
 penalized. `extra_tolerance` now limits false positives only. A reply without both counts is a
 judge error.
 
-- `review.yaml` sets `extra_tolerance` to 0.0 (was 0.5). The allowance was there because the old
-  count included real findings; a false claim needs none. The built-in default stays 0.5.
+- `review.yaml` sets `extra_tolerance` to 0.17 (was 0.5): one more false positive than the
+  incumbent over its six items, to absorb one judge miscount. The old allowance was larger because
+  the old count included real findings. The built-in default stays 0.5.
 - The judge prompt hash changes, so judge runs from before and after are not comparable.
 - Old runs still report with their recorded count and verdict.
 - An unfinished old judge run, including one with a submitted judge batch, cannot be resumed
