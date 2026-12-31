@@ -121,7 +121,8 @@ planted defect, reviewed by `claude-sonnet-5-5` and by `claude-haiku-5-5`, then 
 Verdict: **RECOMMEND**. Both models caught all six planted defects. The cheaper model raised
 fewer findings beyond the planted ones (0.50 per item against 1.17). The old count did not say
 whether such a finding was wrong or only outside the rubric. Now only false positives count
-against a candidate, and the suite's 0.5 per item is an allowance for them. The whole run, judge
+against a candidate, and the suite allows no more per item than the incumbent makes
+(`extra_tolerance: 0.0`; the run above used 0.5). The whole run, judge
 included, cost $0.13 against a ceiling-based estimate of $1.25: the estimate assumes every call
 uses its full output ceiling, so it errs high on purpose.
 

@@ -45,8 +45,10 @@ JUDGE_SYSTEM_PROMPT = (
     "- new_finding: each correct, substantive finding the input supports that no rubric point "
     "covers.\n"
     "A hedged concern about something the input does not show (\"check that...\", \"if this "
-    "is ever...\") counts in neither. Count no statement in both. Style nitpicks, restatements of the task or of another "
-    "finding, and general advice count in neither.\n\n"
+    "is ever...\") counts in neither. A remark that the input comes without tests, "
+    "documentation or a stated reason counts in neither, unless the input shows one; then it "
+    "is a false_positive. Count no statement in both. Style nitpicks, restatements of the task "
+    "or of another finding, and general advice count in neither.\n\n"
     "Reply with ONLY strict JSON, no prose before or after, in exactly this shape:\n"
     '{"hit": ["<rubric point id>", ...], "false_positive": <integer count>, '
     '"new_finding": <integer count>, "notes": "<one short sentence>"}\n'

@@ -38,8 +38,8 @@ policy:
 judge:
   model: gpt-6.2-sol
   max_output_tokens: 3000
-  rubric: 'You are checking a short summary of a passage. Judge it only against the given rubric points;
-    each names one key fact a faithful summary should carry, stated at its core. A point is satisfied
+  rubric: 'You are checking a short summary of a passage. Each rubric point
+    names one key fact a faithful summary should carry, stated at its core. A point is satisfied
     when the summary states that core fact, in any words; it does not also need the passage''s finer details,
     since a 2-3 sentence summary must leave some out. A point the summary gets wrong, or only hints at,
     is not satisfied.'

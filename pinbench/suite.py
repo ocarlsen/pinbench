@@ -74,8 +74,8 @@ class Policy:
     max_truncated: int = 0
     # Judge-scoring tolerances (ignored unless scoring.labels == "judge"). recall_tolerance_points
     # mirrors label_tolerance_points: how many recall percentage points the candidate may lag
-    # the incumbent and still be non-inferior. extra_tolerance is in mean-extra-findings-per-item,
-    # not points: a judge counting spurious findings is a precision proxy, not a percentage.
+    # the incumbent and still be non-inferior. extra_tolerance is in mean false positives per item,
+    # not points.
     recall_tolerance_points: float = 0.0
     extra_tolerance: float = 0.5
 
