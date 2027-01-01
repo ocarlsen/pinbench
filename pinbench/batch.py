@@ -303,7 +303,7 @@ def run_batch(
             reply = arm_replies[index][arm]
             reason = judge_mod.skip_reason(reply)
             if reason is not None:
-                outcome = judge_mod.JudgeOutcome(hit=[], extra=0, notes="", error=None, skipped=reason)
+                outcome = judge_mod.JudgeOutcome(hit=[], notes="", error=None, skipped=reason)
                 jr[arm] = judge_mod._outcome_record(outcome, 0.0)
             else:
                 judge_pending.append((index, item, arm, reply.output))
@@ -554,9 +554,9 @@ def run_judge_batch(
             reply = runner_mod._reply_from_record(rec[arm])
             reason = judge_mod.skip_reason(reply)
             if reason is not None:
-                jr[arm] = judge_mod._outcome_record(judge_mod.JudgeOutcome(hit=[], extra=0, notes="", skipped=reason), 0.0)
+                jr[arm] = judge_mod._outcome_record(judge_mod.JudgeOutcome(hit=[], notes="", skipped=reason), 0.0)
             else:
-                outcome = judge_mod.JudgeOutcome(hit=[], extra=0, notes="", error=JUDGE_PENDING_NOTE)
+                outcome = judge_mod.JudgeOutcome(hit=[], notes="", error=JUDGE_PENDING_NOTE)
                 jr[arm] = judge_mod._outcome_record(outcome, 0.0)
                 pending.append((index, item, arm, reply.output))
                 slots[(index, arm)] = jr

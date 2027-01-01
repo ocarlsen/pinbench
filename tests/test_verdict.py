@@ -1,3 +1,9 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
+from pinbench import config, report
 from pinbench import suite as suite_mod
 from pinbench import verdict
 
@@ -400,3 +406,109 @@ def test_tolerated_truncation_cannot_lift_recall_by_shrinking_the_denominator():
     assert "(10/12)" in recall_check.detail
     assert not recall_check.passed
     assert result.verdict == "HOLD"
+
+
+# --- split judge counts --------------------------------------------------------------------
+
+def _split_item(item_id, inc_fp=0, cand_fp=0, inc_new=0, cand_new=0):
+    item = _judge_item(item_id, ["p1", "p2"], ["p1", "p2"])
+    for arm, fp, new in (("incumbent", inc_fp, inc_new), ("candidate", cand_fp, cand_new)):
+        record = item["judge"][arm]
+        del record["extra"]
+        record.update(false_positive=fp, new_finding=new)
+    return item
+
+
+def _extra_check(result):
+    return [c for c in result.checks if c.name == "judge_extra"][0]
+
+
+def test_false_positives_beyond_tolerance_hold():
+    run = _judge_run([_split_item(f"r{i}", cand_fp=1) for i in range(6)])
+    result = verdict.decide(run, FakeSuite(labels="judge", min_items=6, extra_tol=0.5))
+    assert result.verdict == "HOLD"
+    assert _extra_check(result).detail == "candidate false positives 1.00/item vs incumbent 0.00/item; tolerance 0.5/item; FAIL"
+    assert "0.5 false positives per item" in result.rule_text
+
+
+def _suite_without_tolerance(tmp_path):
+    path = tmp_path / "suite.yaml"
+    items = "".join(
+        f"  - id: r{i}\n    input: x\n    rubric_points:\n      - {{id: p1, description: one}}\n" for i in range(6)
+    )
+    path.write_text(
+        "version: 1\nname: review\ntask: Review it.\nmax_output_tokens: 32\n"
+        "scoring: {labels: judge, votes: none}\npolicy: {min_items: 6, require_votes_when_unlabeled: false}\n"
+        "judge: {model: judge-model, rubric: grade it}\nitems:\n" + items
+    )
+    return path
+
+
+def test_default_tolerance_holds_one_extra_false_positive(tmp_path):
+    suite = suite_mod.load(_suite_without_tolerance(tmp_path))
+    run = _judge_run([_split_item(f"r{i}", inc_fp=1, cand_fp=2 if i == 0 else 1) for i in range(6)])
+    result = verdict.decide(run, suite)
+    assert result.verdict == "HOLD"
+    assert [c.name for c in result.checks if not c.passed] == ["judge_extra"]
+
+
+@pytest.mark.parametrize("inc_total, cand_total", [(0, 0), (2, 2), (7, 7), (2, 1)])
+def test_default_tolerance_passes_a_candidate_no_worse(tmp_path, inc_total, cand_total):
+    """Equal totals on different items: means such as 2/6 must compare equal at tolerance 0.0."""
+    suite = suite_mod.load(_suite_without_tolerance(tmp_path))
+    items = [_split_item(f"r{i}") for i in range(6)]
+    items[0]["judge"]["incumbent"]["false_positive"] = inc_total
+    items[5]["judge"]["candidate"]["false_positive"] = cand_total
+    assert verdict.decide(_judge_run(items), suite).verdict == "RECOMMEND"
+
+
+def test_default_tolerance_equal_means_over_different_item_counts(tmp_path):
+    """A skipped judge call leaves the arms with different denominators: 1/3 must equal 2/6."""
+    suite = suite_mod.load(_suite_without_tolerance(tmp_path))
+    items = [_split_item(f"r{i}", inc_fp=int(i < 2), cand_fp=int(i == 0)) for i in range(6)]
+    for item in items[3:]:
+        item["judge"]["candidate"].update(false_positive=None, new_finding=None, skipped="skipped: arm output truncated")
+    assert _extra_check(verdict.Verdict("", [verdict._check_judge_extra(_judge_run(items), suite)])).passed
+
+
+def test_recorded_run_keeps_the_default_it_saved(tmp_path):
+    run = _judge_run([_split_item(f"r{i}", cand_fp=int(i == 0)) for i in range(6)])
+    run["suite"] = str(_suite_without_tolerance(tmp_path))
+    assert verdict.decide(run, report.load_suite_for_run(run)).verdict == "HOLD"  # saved no policy
+    saved = {**config.BUILTIN_DEFAULTS["policy"], "extra_tolerance": 0.5}
+    run["effective_config"] = {"policy_defaults": {"value": saved}}
+    assert verdict.decide(run, report.load_suite_for_run(run)).verdict == "RECOMMEND"
+
+
+def test_every_copy_of_the_default_tolerance_agrees():
+    example = yaml.safe_load((Path(__file__).parent.parent / "pinbench.yaml").read_text())
+    assert suite_mod.Policy().extra_tolerance == 0.0
+    assert config.BUILTIN_DEFAULTS["policy"]["extra_tolerance"] == 0.0
+    assert example["policy"]["extra_tolerance"] == 0.0
+
+
+def test_many_new_findings_are_never_penalized():
+    run = _judge_run([_split_item(f"r{i}", cand_new=9) for i in range(6)])
+    result = verdict.decide(run, FakeSuite(labels="judge", min_items=6, extra_tol=0.0))
+    assert result.verdict == "RECOMMEND"
+    assert _extra_check(result).passed
+
+
+def test_legacy_run_keeps_its_verdict_and_strings():
+    run = _judge_run([_judge_item(f"r{i}", ["p1", "p2"], ["p1", "p2"], cand_extra=3) for i in range(6)])
+    result = verdict.decide(run, FakeSuite(labels="judge", min_items=6, extra_tol=0.5))
+    assert result.verdict == "HOLD"
+    assert _extra_check(result).detail == "candidate extra 3.00/item vs incumbent 0.00/item; tolerance 0.5/item; FAIL"
+    assert "0.5 extra findings per item" in result.rule_text
+
+
+@pytest.mark.parametrize("stopped_early", [False, True])
+def test_mixed_or_half_keyed_run_is_refused_even_when_incomplete(stopped_early):
+    s = FakeSuite(labels="judge", min_items=6)
+    mixed = [_split_item(f"r{i}") for i in range(5)] + [_judge_item("r5", ["p1"], ["p1"])]
+    with pytest.raises(ValueError, match="not comparable"):
+        verdict.decide(_judge_run(mixed, stopped_early=stopped_early), s)
+    half = [_split_item(f"r{i}") for i in range(6)]
+    del half[2]["judge"]["candidate"]["new_finding"]
+    with pytest.raises(ValueError, match="item 'r2', candidate"):
+        verdict.decide(_judge_run(half, stopped_early=stopped_early), s)

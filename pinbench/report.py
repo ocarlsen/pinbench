@@ -116,6 +116,9 @@ def render_text(run: dict, suite, result: verdict_mod.Verdict) -> str:
     batch_line = _batch_line(run)
     if batch_line:
         lines.append(batch_line)
+    counts_line = _judge_counts_line(run)
+    if counts_line:
+        lines.append(counts_line)
     for arm in ("incumbent", "candidate"):
         errs = scoring_mod.error_count(run, arm)
         if errs:
@@ -166,6 +169,9 @@ def render_markdown(run: dict, suite, result: verdict_mod.Verdict) -> str:
     batch_line = _batch_line(run)
     if batch_line:
         lines.append(f"- {batch_line}")
+    counts_line = _judge_counts_line(run)
+    if counts_line:
+        lines.append(f"- {counts_line}")
     lines.append("")
     lines.append("## Checks")
     lines.append("")
@@ -190,6 +196,7 @@ def render_markdown(run: dict, suite, result: verdict_mod.Verdict) -> str:
 
 
 def render_json(run: dict, suite, result: verdict_mod.Verdict) -> str:
+    count_format = scoring_mod.judge_count_format(run)
     payload = {
         "run_name": run["run_name"],
         "incumbent": run["incumbent"],
@@ -204,6 +211,12 @@ def render_json(run: dict, suite, result: verdict_mod.Verdict) -> str:
         # A reuse run counts only the judge calls made this run (candidate); see _judge_calls_line.
         "judge_calls_judged": scoring_mod.judge_judged_count(run, "candidate" if run.get("reused_incumbent") else None) if run.get("judge_model") else None,
         "judge_calls_skipped": scoring_mod.judge_skipped_count(run, "candidate" if run.get("reused_incumbent") else None) if run.get("judge_model") else None,
+        "judge_count_format": count_format,
+        "judge_false_positive_mean": {
+            arm: scoring_mod.judge_extra_mean(run, arm) if count_format == "split" else None
+            for arm in ("incumbent", "candidate")
+        },
+        "judge_new_finding_mean": {arm: scoring_mod.judge_new_finding_mean(run, arm) for arm in ("incumbent", "candidate")},
         "spent_usd": run["spent_usd"],
         "estimate_usd": run["estimate_usd"],
         "reused_incumbent": run.get("reused_incumbent"),
@@ -311,6 +324,24 @@ def _judge_calls_line(run: dict) -> Optional[str]:
     return f"judge calls: {judged} judged, {skipped} skipped (truncated/error)"
 
 
+def _judge_counts_line(run: dict) -> Optional[str]:
+    """The new-finding means for a split judge run, a comparability warning for a legacy one,
+    else None."""
+    count_format = scoring_mod.judge_count_format(run)
+    if count_format is None:
+        return None
+    if count_format == "legacy":
+        return (
+            'judge counts: recorded with the old single "extra" count, which could include real '
+            "findings; not comparable to runs with the split counts"
+        )
+    parts = []
+    for arm in ("incumbent", "candidate"):
+        mean = scoring_mod.judge_new_finding_mean(run, arm)
+        parts.append(f"{arm} " + ("n/a" if mean is None else f"{mean:.2f}/item"))
+    return "new findings (reported, not scored): " + ", ".join(parts)
+
+
 def _escape_md_cell(text: str) -> str:
     return " ".join(str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")).replace("|", "\\|").strip()
 
@@ -318,10 +349,16 @@ def _escape_md_cell(text: str) -> str:
 def _judge_notes_markdown(run: dict) -> list[str]:
     """Build the '## Judge notes' markdown table from run.json alone.
 
-    Includes one row per arm for every item where the arms differ on hits or
-    extras, or where either arm has extra > 0. Returns an empty list when no
-    items qualify (or for non-judge runs).
+    Includes one row per arm for every item where the arms differ on hits or on
+    any count, where either arm has a count above zero, or where either arm was
+    skipped or errored. Shows `false_positive` and `new_finding` for split runs,
+    or `extra` for legacy runs. Returns an empty list when no items qualify (or
+    for non-judge runs).
     """
+    count_format = scoring_mod.judge_count_format(run)
+    if count_format is None:
+        return []
+    count_keys = ("false_positive", "new_finding") if count_format == "split" else ("extra",)
     rows: list[str] = []
     for item in run.get("items") or []:
         j = item.get("judge")
@@ -331,17 +368,17 @@ def _judge_notes_markdown(run: dict) -> list[str]:
         cand = j.get("candidate") or {}
         inc_hit = set(inc.get("hit") or [])
         cand_hit = set(cand.get("hit") or [])
-        inc_extra = inc.get("extra") or 0
-        cand_extra = cand.get("extra") or 0
+        inc_counts = tuple(inc.get(k) or 0 for k in count_keys)
+        cand_counts = tuple(cand.get(k) or 0 for k in count_keys)
         has_status = bool(
             inc.get("skipped") or inc.get("error") or cand.get("skipped") or cand.get("error")
         )
         if (
             not has_status
             and inc_hit == cand_hit
-            and inc_extra == cand_extra
-            and inc_extra == 0
-            and cand_extra == 0
+            and inc_counts == cand_counts
+            and not any(c > 0 for c in inc_counts)
+            and not any(c > 0 for c in cand_counts)
         ):
             continue
         point_ids = [p["id"] for p in (item.get("rubric_points") or []) if isinstance(p, dict) and "id" in p]
@@ -350,26 +387,27 @@ def _judge_notes_markdown(run: dict) -> list[str]:
             rec = j.get(arm) or {}
             if rec.get("skipped"):
                 missed_str = ""
-                extra_str = ""
+                count_cells = [""] * len(count_keys)
                 note_str = _escape_md_cell(rec["skipped"])
             elif rec.get("error"):
                 missed_str = ""
-                extra_str = ""
+                count_cells = [""] * len(count_keys)
                 note_str = _escape_md_cell(f"error: {rec['error']}")
             else:
                 hit_set = set(rec.get("hit") or [])
                 missed = [pid for pid in point_ids if pid not in hit_set]
                 missed_str = _escape_md_cell(", ".join(missed))
-                extra_str = str(rec.get("extra") or 0)
+                count_cells = [str(rec.get(k) or 0) for k in count_keys]
                 note_str = _escape_md_cell(rec.get("notes") or "")
-            rows.append(f"| {item_id} | {arm} | {missed_str} | {extra_str} | {note_str} |")
+            rows.append("| " + " | ".join([item_id, arm, missed_str, *count_cells, note_str]) + " |")
     if not rows:
         return []
+    headers = ["item", "arm", "missed", *count_keys, "note"]
     return [
         "## Judge notes",
         "",
-        "| item | arm | missed | extra | note |",
-        "|---|---|---|---|---|",
+        "| " + " | ".join(headers) + " |",
+        "|" + "|".join(["---"] * len(headers)) + "|",
         *rows,
     ]
 

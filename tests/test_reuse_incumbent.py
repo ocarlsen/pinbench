@@ -75,7 +75,7 @@ def _register(fake_adapter, s, models=(INC, CAND, OTHER)):
                 continue
             _system, user = judge.build_messages(item, s, _out(model, item))
             hits = [item.rubric_points[0].id] if model == INC else [p.id for p in item.rubric_points]
-            raw = json.dumps({"hit": hits, "extra": 1 if model == INC else 0, "notes": f"judge-{model}"})
+            raw = json.dumps({"hit": hits, "false_positive": 1 if model == INC else 0, "new_finding": 4 if model == INC else 2, "notes": f"judge-{model}"})
             fake_adapter.set_reply(JUDGE, user, providers.Reply(output=raw, input_tokens=100, output_tokens=10, latency_ms=1, error=None))
 
 
@@ -148,7 +148,7 @@ def test_happy_path_reuses_incumbent_and_calls_only_the_candidate(tmp_path, fake
         assert arm["reused_cost_usd"] == src_item["incumbent"]["cost_usd"]
         assert arm["cost_usd"] == pytest.approx(111 * 3.0 / 1e6 + 13 * 6.0 / 1e6)
         j = item["judge"]["incumbent"]
-        assert j["hit"] == [s_item.rubric_points[0].id] and j["extra"] == 1 and j["notes"] == f"judge-{INC}"
+        assert j["hit"] == [s_item.rubric_points[0].id] and j["false_positive"] == 1 and j["new_finding"] == 4 and j["notes"] == f"judge-{INC}"
         assert j["reused_cost_usd"] == src_item["judge"]["incumbent"]["cost_usd"]
         assert item["candidate"]["output"] == _out(OTHER, s_item)
         assert item["judge"]["candidate"]["notes"] == f"judge-{OTHER}"
@@ -186,7 +186,7 @@ def test_incumbent_api_key_not_required(tmp_path, fake_adapter, monkeypatch):
         fake_adapter.set_reply(gpt, item.input, providers.Reply(output=f"{gpt}-out:{item.input}", input_tokens=5, output_tokens=6, latency_ms=3, error=None, stop_reason="stop"))
         for model in (gpt, OTHER):
             _s, user = judge.build_messages(item, s, f"{model}-out:{item.input}")
-            fake_adapter.set_reply(JUDGE, user, providers.Reply(output=json.dumps({"hit": [], "extra": 0, "notes": "n"}), input_tokens=1, output_tokens=1, latency_ms=1, error=None))
+            fake_adapter.set_reply(JUDGE, user, providers.Reply(output=json.dumps({"hit": [], "false_positive": 0, "new_finding": 0, "notes": "n"}), input_tokens=1, output_tokens=1, latency_ms=1, error=None))
         fake_adapter.set_reply(OTHER, item.input, providers.Reply(output=f"{OTHER}-out:{item.input}", input_tokens=5, output_tokens=6, latency_ms=3, error=None, stop_reason="stop"))
     runner.run(s, gpt, CAND, p, cap_usd=50.0, state_dir=tmp_path / "state", suite_path=str(path), name="src")
     monkeypatch.delenv("OPENAI_API_KEY")
@@ -586,3 +586,14 @@ def test_refuse_invalid_recorded_batch_multiplier(tmp_path, fake_adapter, bad):
     with pytest.raises(runner.PlanRefused) as exc:
         _reuse(tmp_path, s, path)
     _assert_refused(fake_adapter, exc, "price_multiplier", "> 0 and <= 1")
+
+
+def test_refuse_source_recorded_with_an_earlier_judge_prompt(tmp_path, fake_adapter, monkeypatch):
+    # Same suite, same rubric: only pinbench's own judge prompt differs from the source's.
+    monkeypatch.setattr(judge, "JUDGE_SYSTEM_PROMPT", "an earlier grader prompt")
+    _source_run(tmp_path, fake_adapter)
+    monkeypatch.undo()
+    s, path = _suite_copy(tmp_path)
+    with pytest.raises(runner.PlanRefused) as exc:
+        _reuse(tmp_path, s, path)
+    _assert_refused(fake_adapter, exc, "judge prompt hash", "pinbench's judge prompt changed")

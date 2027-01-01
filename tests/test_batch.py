@@ -536,7 +536,7 @@ def test_judge_batch_same_messages_and_strict_parse(tmp_path, monkeypatch, fake_
     fake_http.results[JUDGE_ID] = "\n".join([
         json.dumps({"custom_id": wire("0000-judge-incumbent"), "result": {"type": "succeeded", "message": {
             "id": "m1", "type": "message", "role": "assistant", "model": "claude-haiku-4-5",
-            "content": [{"type": "text", "text": '{"hit": ["p0"], "extra": 0, "notes": "ok"}'}],
+            "content": [{"type": "text", "text": '{"hit": ["p0"], "false_positive": 0, "new_finding": 0, "notes": "ok"}'}],
             "stop_reason": "end_turn", "usage": {"input_tokens": 50, "output_tokens": 10},
         }}}),
         json.dumps({"custom_id": wire("0001-judge-incumbent"), "result": {"type": "succeeded", "message": {
@@ -546,7 +546,7 @@ def test_judge_batch_same_messages_and_strict_parse(tmp_path, monkeypatch, fake_
         }}}),
         json.dumps({"custom_id": wire("0001-judge-candidate"), "result": {"type": "succeeded", "message": {
             "id": "m3", "type": "message", "role": "assistant", "model": "claude-haiku-4-5",
-            "content": [{"type": "text", "text": '{"hit": [], "extra": 1, "notes": "meh"}'}],
+            "content": [{"type": "text", "text": '{"hit": [], "false_positive": 1, "new_finding": 2, "notes": "meh"}'}],
             "stop_reason": "end_turn", "usage": {"input_tokens": 50, "output_tokens": 10},
         }}}),
     ])
@@ -575,7 +575,10 @@ def test_judge_batch_same_messages_and_strict_parse(tmp_path, monkeypatch, fake_
     q01 = next(i for i in run["items"] if i["id"] == "q01")
     assert "malformed judge JSON" in q01["judge"]["incumbent"]["error"]
     assert q01["judge"]["candidate"]["hit"] == []
-    assert q01["judge"]["candidate"]["extra"] == 1
+    assert q01["judge"]["candidate"]["false_positive"] == 1
+    assert q01["judge"]["candidate"]["new_finding"] == 2
+    for record in (q00["judge"]["candidate"], q01["judge"]["incumbent"]):  # skipped, errored
+        assert record["false_positive"] is None and record["new_finding"] is None
 
 
 # --- 11. ids, request_counts, poll count, and batch.json written before the first poll --------

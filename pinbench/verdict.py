@@ -6,7 +6,8 @@ to call a run complete when either arm has more truncated outputs than
 `policy.max_truncated` (default 0) -- a comparison built on cut-off answers is INCOMPLETE,
 same bucket as an arm error. For a judge-scored suite (scoring.labels == "judge"), any judge
 error makes the run INCOMPLETE the same way an arm error does, and the labels check is
-replaced by two judge checks (recall, extra findings) instead of exact/contains/regex match.
+replaced by two judge checks (recall, false positives) instead of exact/contains/regex match.
+A judge run that mixes count formats is refused (ValueError), never given a verdict.
 """
 
 from __future__ import annotations
@@ -148,22 +149,26 @@ def _check_judge_recall(run: dict, suite) -> Optional[Check]:
 
 
 def _check_judge_extra(run: dict, suite) -> Optional[Check]:
-    """HOLD-causing: the candidate's mean "extra" (spurious finding) count may not exceed
-    the incumbent's by more than policy.extra_tolerance per item -- a judge's extra-findings
-    count is a precision proxy, so this is the half of the judge check that recall alone
-    cannot see (a model that hits every rubric point by also flagging everything in sight
-    is not an improvement).
+    """HOLD-causing: the candidate's mean false-positive count may not exceed the incumbent's
+    by more than policy.extra_tolerance per item. This is the precision half of the judge
+    check that recall alone cannot see (a model that hits every rubric point by also claiming
+    things the input does not support is not an improvement). New findings are never counted
+    here, so this check does not limit a response that lists many real off-rubric findings;
+    that shows only in the reported new-finding mean. A legacy run is scored on its recorded "extra" count, as it was.
     """
     if suite.scoring.labels != "judge":
         return None
-    cand_extra = scoring_mod.judge_extra_mean(run, "candidate")
-    inc_extra = scoring_mod.judge_extra_mean(run, "incumbent")
+    legacy = scoring_mod.judge_count_format(run) == "legacy"
+    cand = scoring_mod.judge_extra_mean(run, "candidate")
+    inc = scoring_mod.judge_extra_mean(run, "incumbent")
     tol = suite.policy.extra_tolerance
-    if cand_extra is None or inc_extra is None:
-        return Check("judge_extra", False, "missing judge extra-findings data")
-    passed = cand_extra <= inc_extra + tol
+    if cand is None or inc is None:
+        what = "extra-findings" if legacy else "false-positive"
+        return Check("judge_extra", False, f"missing judge {what} data")
+    passed = cand <= inc + tol
+    label = "extra" if legacy else "false positives"
     detail = (
-        f"candidate extra {cand_extra:.2f}/item vs incumbent {inc_extra:.2f}/item; "
+        f"candidate {label} {cand:.2f}/item vs incumbent {inc:.2f}/item; "
         f"tolerance {tol}/item; {'PASS' if passed else 'FAIL'}"
     )
     return Check("judge_extra", passed, detail)
@@ -184,8 +189,8 @@ def _check_votes(run: dict, votes, mapping) -> Optional[tuple]:
 
 def _check_cost(run: dict, suite, strict_win: bool) -> Check:
     """`strict_win` is pre-combined by the caller: (label strict win AND vote strict win)
-    for a labeled/voted suite, or a judge strict win (recall strictly better AND extra no
-    worse) for a judge suite -- whichever pair of independent signals this suite has agree
+    for a labeled/voted suite, or a judge strict win (recall strictly better AND false
+    positives no worse) for a judge suite -- whichever pair of independent signals this suite has agree
     the candidate is strictly better, not just non-inferior.
     """
     cand_cost = scoring_mod.cost_per_item(run, "candidate")
@@ -212,9 +217,9 @@ def _label_strict_win(run, suite) -> bool:
 
 def _judge_strict_win(run, suite) -> bool:
     """Recall strictly better (beyond tolerance) counts as a judge "strict win" for the
-    cost-tolerance override, same role _label_strict_win plays for labeled suites. Extra
-    findings are checked for PASS, not for a strict win -- fewer extra findings is a tie-
-    breaker, not itself grounds to waive the cost tolerance.
+    cost-tolerance override, same role _label_strict_win plays for labeled suites. False
+    positives are checked for PASS, not for a strict win -- fewer of them is a tie-breaker,
+    not itself grounds to waive the cost tolerance.
     """
     if suite.scoring.labels != "judge":
         return False
@@ -227,43 +232,45 @@ def decide(run: dict, suite, votes: Optional[dict] = None, mapping: Optional[dic
     checks = []
 
     n = run["items_completed"]
+    # Before any early INCOMPLETE return, so a run with mixed count formats is always refused.
+    count_format = scoring_mod.judge_count_format(run) if suite.scoring.labels == "judge" else None
 
     completeness = _check_completeness(run, suite)
     checks.append(completeness)
     if not completeness.passed:
-        return Verdict("INCOMPLETE", checks, _rule_text(suite, n))
+        return Verdict("INCOMPLETE", checks, _rule_text(suite, n, count_format))
 
     errors_check = _check_no_arm_errors(run)
     checks.append(errors_check)
     if not errors_check.passed:
-        return Verdict("INCOMPLETE", checks, _rule_text(suite, n))
+        return Verdict("INCOMPLETE", checks, _rule_text(suite, n, count_format))
 
     judge_errors_check = _check_judge_errors(run, suite)
     if judge_errors_check is not None:
         checks.append(judge_errors_check)
         if not judge_errors_check.passed:
-            return Verdict("INCOMPLETE", checks, _rule_text(suite, n))
+            return Verdict("INCOMPLETE", checks, _rule_text(suite, n, count_format))
 
     truncation_check = _check_truncation(run, suite)
     checks.append(truncation_check)
     if not truncation_check.passed:
-        return Verdict("INCOMPLETE", checks, _rule_text(suite, n))
+        return Verdict("INCOMPLETE", checks, _rule_text(suite, n, count_format))
 
     votes_present = _check_votes_present(run, suite, votes)
     checks.append(votes_present)
     if not votes_present.passed:
-        return Verdict("INCOMPLETE", checks, _rule_text(suite, n))
+        return Verdict("INCOMPLETE", checks, _rule_text(suite, n, count_format))
 
     hold_checks = _hold_checks(run, suite, votes, mapping)
     checks.extend(hold_checks)
     verdict_str = "RECOMMEND" if all(c.passed for c in hold_checks) else "HOLD"
-    return Verdict(verdict_str, checks, _rule_text(suite, n))
+    return Verdict(verdict_str, checks, _rule_text(suite, n, count_format))
 
 
 def _hold_checks(run: dict, suite, votes, mapping) -> list:
-    """Every non-INCOMPLETE check: labels or judge recall/extra, votes, then cost (which may
+    """Every non-INCOMPLETE check: labels or judge recall/false positives, votes, then cost (which may
     waive its own tolerance on a strict win from whichever pair of independent signals this
-    suite has). A judge suite with `scoring.votes: none` has only one signal (recall+extra),
+    suite has). A judge suite with `scoring.votes: none` has only one signal (recall+false positives),
     so that signal alone can waive; a judge suite that also collects votes has two, and both
     must agree -- a judge strict win on its own is not enough when a vote signal exists."""
     hold_checks = []
@@ -297,16 +304,17 @@ def _hold_checks(run: dict, suite, votes, mapping) -> list:
     return hold_checks
 
 
-def _rule_text(suite, n: int) -> str:
+def _rule_text(suite, n: int, count_format: Optional[str] = None) -> str:
     """The rule in prose. Thresholds come from policy; the resolution sentence uses this run's n."""
     cost_pct = int(round((1 + suite.policy.cost_tolerance) * 100))
     min_items = suite.policy.min_items
     max_truncated = suite.policy.max_truncated
     points = round(100.0 / n, 1) if n else 100.0
     if suite.scoring.labels == "judge":
+        counted = "extra findings" if count_format == "legacy" else "false positives"
         scoring_clause = (
             f"non-inferior on judge recall (within {suite.policy.recall_tolerance_points} points) "
-            f"and no worse than {suite.policy.extra_tolerance} extra findings per item than the "
+            f"and no worse than {suite.policy.extra_tolerance} {counted} per item than the "
             "incumbent (judge errors make the run INCOMPLETE, never guessed), non-losing on blind "
             "votes (ties excluded)"
         )

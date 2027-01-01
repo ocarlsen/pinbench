@@ -183,3 +183,61 @@ def test_judge_arms_fully_skipped_counts_attempted_slots_not_items_total():
     run["items_total"] = 3
     run["items_completed"] = 1
     assert scoring.judge_arms_fully_skipped(run) == ["candidate"]
+
+
+# --- split judge counts (false_positive / new_finding) vs the legacy single "extra" ---------
+
+def _split(fp, nf, **kw):
+    return {"hit": [], "false_positive": fp, "new_finding": nf, "notes": "", "error": None, "skipped": None, **kw}
+
+
+def test_split_run_means_use_false_positive_and_new_finding():
+    run = _judge_run([
+        (_split(1, 4), ("p1",)),
+        (_split(3, 0), ("p1",)),
+        (_split(None, None, skipped="skipped: arm error"), ("p1",)),
+        (_split(None, None, error="boom"), ("p1",)),
+    ])
+    assert scoring.judge_count_format(run) == "split"
+    assert scoring.judge_extra_mean(run, "candidate") == 2.0
+    assert scoring.judge_new_finding_mean(run, "candidate") == 2.0
+
+
+def test_legacy_and_empty_formats():
+    legacy = _judge_run([({"hit": [], "extra": 2, "notes": "", "error": None}, ("p1",))])
+    assert scoring.judge_count_format(legacy) == "legacy"
+    assert scoring.judge_new_finding_mean(legacy, "candidate") is None
+    assert scoring.judge_count_format({"items": [{"id": "r0"}]}) is None
+
+
+@pytest.mark.parametrize("record", [
+    {"false_positive": 0},
+    {"new_finding": 0},
+    {},
+    {"extra": 0, "false_positive": 0, "new_finding": 0},
+])
+def test_half_keyed_record_is_refused_naming_item_and_arm(record):
+    run = _judge_run([({"hit": [], "notes": "", "error": None, **record}, ("p1",))])
+    with pytest.raises(ValueError, match="item 'r0', candidate"):
+        scoring.judge_count_format(run)
+
+
+@pytest.mark.parametrize("errored", [None, "boom"])
+def test_mixed_formats_are_refused(errored):
+    run = _judge_run([
+        (_split(0, 0), ("p1",)),
+        ({"hit": [], "extra": 0, "notes": "", "error": errored}, ("p1",)),
+    ])
+    with pytest.raises(ValueError, match="item 'r1', candidate"):
+        scoring.judge_count_format(run)
+
+
+@pytest.mark.parametrize("bad", [None, -1, True, "1", 1.5])
+def test_scored_record_with_a_bad_count_raises_instead_of_defaulting(bad):
+    split = _judge_run([(_split(bad, bad), ("p1",))])
+    for mean in (scoring.judge_extra_mean, scoring.judge_new_finding_mean):
+        with pytest.raises(ValueError, match="item 'r0', candidate"):
+            mean(split, "candidate")
+    legacy = _judge_run([({"hit": [], "extra": bad, "notes": "", "error": None}, ("p1",))])
+    with pytest.raises(ValueError, match="'extra'"):
+        scoring.judge_extra_mean(legacy, "candidate")

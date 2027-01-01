@@ -212,7 +212,7 @@ def test_judge_suite_loads(tmp_path):
     assert s.judge.rubric == "grade it"
     assert s.items[0].rubric_points[0].id == "p1"
     assert s.policy.recall_tolerance_points == 0.0
-    assert s.policy.extra_tolerance == 0.5
+    assert s.policy.extra_tolerance == 0.0
 
 
 def test_judge_suite_requires_judge_block(tmp_path):

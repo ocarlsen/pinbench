@@ -32,7 +32,7 @@ from pinbench import suite as suite_mod
 
 INC = "claude-sonnet-5-5"
 CAND = GEMINI
-VERDICT = json.dumps({"hit": [], "extra": 0, "notes": "ok"})
+VERDICT = json.dumps({"hit": [], "false_positive": 0, "new_finding": 0, "notes": "ok"})
 
 
 class Script:
@@ -650,7 +650,7 @@ def test_collect_with_errored_arms_remaining_keeps_them_and_never_resubmits(tmp_
     rec = json.loads(path.read_text())
     bad = dict(rec["items"][1]["candidate"], output=None, error="HTTP 500: boom", stop_reason=None)
     rec["items"][1]["candidate"] = bad
-    rec["items"][1]["judge"]["candidate"] = {"hit": [], "extra": 0, "notes": "", "error": None, "cost_usd": 0.0, "skipped": "skipped: arm error"}
+    rec["items"][1]["judge"]["candidate"] = {"hit": [], "false_positive": None, "new_finding": None, "notes": "", "error": None, "cost_usd": 0.0, "skipped": "skipped: arm error"}
     path.write_text(json.dumps(rec))
     script.reset()
     # that arm was never part of the batch (skipped), so its custom_id is not in the results
@@ -949,7 +949,7 @@ def test_collect_with_errored_arms_is_reported_final(tmp_path, monkeypatch, fake
     path = tmp_path / ".pinbench" / "runs" / "bj" / "run.json"
     rec = json.loads(path.read_text())
     rec["items"][1]["candidate"] = dict(rec["items"][1]["candidate"], output=None, error="HTTP 500: boom", stop_reason=None)
-    rec["items"][1]["judge"]["candidate"] = {"hit": [], "extra": 0, "notes": "", "error": None, "cost_usd": 0.0, "skipped": "skipped: arm error"}
+    rec["items"][1]["judge"]["candidate"] = {"hit": [], "false_positive": None, "new_finding": None, "notes": "", "error": None, "cost_usd": 0.0, "skipped": "skipped: arm error"}
     path.write_text(json.dumps(rec))
     fake_http.status_sequences[JUDGE_BATCH] = [_batch_obj(JUDGE_BATCH, "ended", {"succeeded": 3})]
     fake_http.results[JUDGE_BATCH] = "\n".join(line for line in _judge_lines(2).split("\n") if "0001-judge-candidate" not in line)
@@ -1176,3 +1176,13 @@ def test_broken_batch_prefix_is_not_legacy(tmp_path, monkeypatch, fake_http, gem
     fake_http.get_calls.clear()
     assert _run_cli(tmp_path, monkeypatch, _resume_args(env)) == 2
     assert not fake_http.get_calls and len(fake_http.create_posts) == 1 and env.load("bj") == rec
+
+
+def test_resume_refuses_a_run_recorded_with_an_earlier_judge_prompt(tmp_path, script, monkeypatch):
+    # Same suite, same rubric: only pinbench's own judge prompt differs from the recorded run's.
+    env = Env(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr(judge_mod, "JUDGE_SYSTEM_PROMPT", "an earlier grader prompt")
+        _crashed_run(env, script)
+    with pytest.raises(runner_mod.PlanRefused, match="pinbench's judge prompt changed"):
+        env.run(resume="r")

@@ -322,3 +322,123 @@ def test_assert_comparable_refuses_across_different_judge_runs(tmp_path):
     run_b["judge_model"] = "a-different-judge"
     with pytest.raises(judge.JudgeMismatch):
         judge.assert_comparable(run_a, run_b)
+
+
+def _split_judge_run(n, suite_path):
+    run = _judge_run(n, suite_path)
+    for item in run["items"]:
+        for arm, fp, new in (("incumbent", 0, 2), ("candidate", 0, 1)):
+            record = item["judge"][arm]
+            del record["extra"]
+            record.update(false_positive=fp, new_finding=new)
+    return run
+
+
+def _rendered(tmp_path, run_fn):
+    suite_path = _judge_suite_path(tmp_path)
+    s = suite.load(suite_path)
+    run = run_fn(6, suite_path)
+    result = report.build_verdict(run, s, None, None)
+    return {fmt: report.render(run, s, result, fmt=fmt) for fmt in ("text", "md", "json")}
+
+
+def test_split_judge_report_shows_new_findings(tmp_path):
+    out = _rendered(tmp_path, _split_judge_run)
+    line = "new findings (reported, not scored): incumbent 2.00/item, candidate 1.00/item"
+    assert line in out["text"] and f"- {line}" in out["md"]
+    assert "not comparable" not in out["text"] + out["md"]
+    payload = json.loads(out["json"])
+    assert payload["judge_count_format"] == "split"
+    assert payload["judge_false_positive_mean"] == {"incumbent": 0.0, "candidate": 0.0}
+    assert payload["judge_new_finding_mean"] == {"incumbent": 2.0, "candidate": 1.0}
+
+
+def test_split_judge_report_says_na_for_an_arm_with_nothing_scored(tmp_path):
+    def run_fn(n, suite_path):
+        run = _split_judge_run(n, suite_path)
+        for item in run["items"]:
+            item["judge"]["candidate"].update(false_positive=None, new_finding=None, skipped="skipped: arm error")
+        return run
+
+    out = _rendered(tmp_path, run_fn)
+    assert "incumbent 2.00/item, candidate n/a" in out["text"]
+    assert json.loads(out["json"])["judge_new_finding_mean"]["candidate"] is None
+
+
+def test_legacy_judge_report_warns_it_is_not_comparable(tmp_path):
+    out = _rendered(tmp_path, _judge_run)
+    for fmt in ("text", "md"):
+        assert 'recorded with the old single "extra" count' in out[fmt]
+        assert "not comparable to runs with the split counts" in out[fmt]
+        assert "new findings (reported" not in out[fmt]
+    payload = json.loads(out["json"])
+    assert payload["judge_count_format"] == "legacy"
+    assert payload["judge_false_positive_mean"] == {"incumbent": None, "candidate": None}
+    assert payload["judge_new_finding_mean"] == {"incumbent": None, "candidate": None}
+
+
+def test_split_judge_report_markdown_omits_judge_notes_when_all_match_with_zero_counts(tmp_path):
+    suite_path = _judge_suite_path(tmp_path)
+    s = suite.load(suite_path)
+    run = _split_judge_run(6, suite_path)
+    for item in run["items"]:
+        for arm in ("incumbent", "candidate"):
+            item["judge"][arm]["false_positive"] = 0
+            item["judge"][arm]["new_finding"] = 0
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+    assert "## Judge notes" not in md
+
+
+def test_split_judge_report_markdown_shows_both_counts_for_diffs_and_nonzero(tmp_path):
+    suite_path = _judge_suite_path(tmp_path, n=4)
+    s = suite.load(suite_path)
+    run = _split_judge_run(4, suite_path)
+    for item in run["items"]:
+        for arm in ("incumbent", "candidate"):
+            item["judge"][arm]["false_positive"] = 0
+            item["judge"][arm]["new_finding"] = 0
+    # q00: arms differ on hits, both counts 0
+    run["items"][0]["judge"]["candidate"]["hit"] = []
+    run["items"][0]["judge"]["candidate"]["notes"] = "missed main point"
+    # q01: identical hits, both arms have false_positive > 0
+    run["items"][1]["judge"]["incumbent"]["false_positive"] = 1
+    run["items"][1]["judge"]["incumbent"]["notes"] = "hallucinated | bug\nline2"
+    run["items"][1]["judge"]["candidate"]["false_positive"] = 1
+    run["items"][1]["judge"]["candidate"]["notes"] = "unsupported claim"
+    # q02: identical hits, candidate has new_finding > 0 (arms differ on new_finding)
+    run["items"][2]["judge"]["candidate"]["new_finding"] = 2
+    run["items"][2]["judge"]["candidate"]["notes"] = "found two extra real bugs"
+    # q03: identical hits, both counts 0 (must NOT be shown)
+
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+
+    assert "## Judge notes" in md
+    assert "| item | arm | missed | false_positive | new_finding | note |" in md
+    assert "|---|---|---|---|---|---|" in md
+    assert "| q00 | incumbent |  | 0 | 0 |  |" in md
+    assert "| q00 | candidate | p0 | 0 | 0 | missed main point |" in md
+    assert "| q01 | incumbent |  | 1 | 0 | hallucinated \\| bug line2 |" in md
+    assert "| q01 | candidate |  | 1 | 0 | unsupported claim |" in md
+    assert "| q02 | incumbent |  | 0 | 0 |  |" in md
+    assert "| q02 | candidate |  | 0 | 2 | found two extra real bugs |" in md
+    assert "| q03 |" not in md
+
+
+def test_split_judge_report_markdown_shows_skipped_or_errored_arms(tmp_path):
+    suite_path = _judge_suite_path(tmp_path, n=2)
+    s = suite.load(suite_path)
+    run = _split_judge_run(2, suite_path)
+    run["items"][0]["judge"]["incumbent"] = {"hit": [], "false_positive": 0, "new_finding": 0, "notes": "", "error": None}
+    run["items"][0]["judge"]["candidate"] = {"skipped": "skipped: arm error", "hit": [], "false_positive": None, "new_finding": None}
+    run["items"][1]["judge"]["incumbent"] = {"hit": [], "false_positive": None, "new_finding": None, "notes": "", "error": "timeout"}
+    run["items"][1]["judge"]["candidate"] = {"hit": [], "false_positive": 0, "new_finding": 0, "notes": "", "error": None}
+
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+
+    assert "## Judge notes" in md
+    assert "| item | arm | missed | false_positive | new_finding | note |" in md
+    assert "| q00 | candidate |  |  |  | skipped: arm error |" in md
+    assert "| q01 | incumbent |  |  |  | error: timeout |" in md

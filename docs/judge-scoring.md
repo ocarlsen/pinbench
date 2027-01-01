@@ -38,20 +38,28 @@ How the judge is run:
   other arm's output, a model id, or the words "incumbent" or "candidate". Which arm is graded
   first is randomized per item with `secrets.SystemRandom` and recorded as `call_order` in
   `run.json`.
-- **Strict JSON or a judge error.** The judge answers `{"hit": [ids], "extra": int,
-  "notes": str}`: rubric point ids satisfied, a count of other real findings beyond the rubric,
-  a one-line note. Invalid JSON, or a `hit` naming an id the item never declared, is a judge
-  error for that item: counted, never guessed at, same bucket as an arm HTTP error.
+- **Strict JSON or a judge error.** The judge answers `{"hit": [ids], "false_positive": int,
+  "new_finding": int, "notes": str}`: rubric point ids satisfied, a count of stated defects or
+  claims the input does not support, a count of correct findings the rubric does not cover, a
+  one-line note. Invalid JSON, a missing or malformed count, or a `hit` naming an id the item
+  never declared, is a judge error for that item: counted, never guessed at, same bucket as an
+  arm HTTP error.
 - **Skipped, not graded.** An arm's reply that errored, is empty, or was cut off by the output
   ceiling never reaches the judge. The slot is recorded as `"skipped": "<reason>"` at zero
   cost. For recall it scores like a judge error (the item's points stay in that arm's
-  denominator with zero hits), it is left out of the extra mean, and it never counts toward
+  denominator with zero hits), it is left out of both count means, and it never counts toward
   `judge_errors`. The points stay in on purpose: with `policy.max_truncated` above zero,
   dropping the item would let the arm that truncated on the hardest item post its recall over
   the easy ones. `pinbench report` prints "judge calls: N judged, M skipped (truncated/error)".
-- **Two numbers per arm.** **Recall** is hits over total rubric points. **Extra** is the mean
-  "extra" count, a precision proxy: hitting every point by flagging everything in sight is not
-  better.
+- **Three numbers per arm.** **Recall** is hits over total rubric points. **False positives**
+  is the mean `false_positive` count: hitting every point while also claiming things the input
+  does not support is not better. **New findings** is the mean `new_finding` count: reported,
+  never penalized, so a model that finds a real bug the rubric author missed is not held for it.
+  A hedged concern about something the input does not show ("check that...") counts in neither.
+  A wrong version of a key fact is both a recall miss and a false positive. `judge_extra` no
+  longer limits a response that lists many real off-rubric findings; that shows up only in the
+  new-finding mean, reported per arm. On summary suites `new_finding` counts accurate extra
+  details, so it is not a quality signal by itself.
 - **Metered like an arm.** Judge calls are estimated and metered against the same `--cap`
   (`pinbench plan` prints a third `judge` line). A judge id equal to either arm's id is refused
   unless you pass `--allow-self-judge`. When `judge_batch.spend_basis` is
@@ -66,7 +74,10 @@ Checks a judge suite adds to the verdict:
 |---|---|
 | `judge_errors` | INCOMPLETE if nonzero, same as an arm error |
 | `judge_recall` | HOLD unless the candidate is within `policy.recall_tolerance_points` (default 0.0) of the incumbent |
-| `judge_extra` | HOLD unless the candidate's mean extra-findings count is no more than `policy.extra_tolerance` (default 0.5 per item) worse than the incumbent's |
+| `judge_extra` | HOLD unless the candidate's mean false-positive count is no more than `policy.extra_tolerance` (default 0.0 per item) worse than the incumbent's |
+
+To allow for one judge miscount, set `extra_tolerance` to 1 divided by the number of items, rounded
+up slightly (0.17 for 6 items, 0.11 for 10): the exact quotient can fail on float rounding.
 
 Cost waiver: a judge strict win (candidate recall strictly better beyond
 `recall_tolerance_points`, with `judge_extra` also passing) waives the cost tolerance on its own
@@ -91,6 +102,10 @@ Practical limits:
 
 ## Live judge run
 
+The recorded runs and checks from here down used the old single `extra` count. They are not
+comparable to runs with the `false_positive` and `new_finding` counts, and none of them says how
+the current judge prompt behaves.
+
 `examples/suites/review.yaml` on 2026-10-26: six short code and config snippets, each with one
 planted defect, reviewed by `claude-sonnet-5-5` and by `claude-haiku-5-5`, then graded blind by
 `claude-opus-5-5`, one review at a time.
@@ -107,12 +122,14 @@ planted defect, reviewed by `claude-sonnet-5-5` and by `claude-haiku-5-5`, then 
 | cost | PASS | candidate $0.000114/item vs incumbent $0.002883/item (ratio 0.04, allowed 1.25); PASS |
 
 Verdict: **RECOMMEND**. Both models caught all six planted defects. The cheaper model raised
-fewer findings beyond the planted ones (0.50 per item against 1.17). An "extra" finding is not
-necessarily wrong, only outside the rubric, which is why it is a tolerance and not a hard
-failure. The whole run, judge included, cost $0.13 against a ceiling-based estimate of $1.25:
-the estimate assumes every call uses its full output ceiling, so it errs high on purpose.
+fewer findings beyond the planted ones (0.50 per item against 1.17). The old count did not say
+whether such a finding was wrong or only outside the rubric. Now only false positives count
+against a candidate, and the suite allows one more than the incumbent over its six
+items (`extra_tolerance: 0.17`; the run above used 0.5), to absorb one judge miscount. The whole run, judge
+included, cost $0.13 against a ceiling-based estimate of $1.25: the estimate assumes every call
+uses its full output ceiling, so it errs high on purpose.
 
-## Live key-facts run: Sonnet 5.5 vs Gemini 4 Argon
+## Live key-facts run: Sonnet 5.5 vs Gemini 4 Argon (old judge prompt)
 
 `examples/suites/summaries-facts.yaml` on 2026-10-29, frozen at commit 304c190 before the full run
 (judge prompt hash `sha256:8d94aab8...`), judged by `gpt-6.1-sol`, from neither arm's vendor. Run twice.
@@ -134,21 +151,21 @@ the cost check (about 1.4x Sonnet per item).
 
 How far to trust the judge:
 
-- **Rubric calibrated once, before the full run.** A 2-item probe showed the first points were too
+- **Points rewritten once before the full run, old prompt.** A 2-item probe showed the first points were too
   specific (which fields bulk edit changes) and failed accurate summaries. All 30 points were
   rewritten to core facts, for both arms; on the probe the rewrite helped the candidate more.
-- **Negative control** (`scripts/judge_control.py`): 9 of 10 deliberately bad summaries scored at
-  most one key fact and at least one unsupported claim. The tenth scored 0 of 3 facts but no
-  extras: every error in it was a wrong version of a key fact, which this judge counts as a miss.
-  A wrong claim outside the key facts counts as an extra. That control was mis-built (it had no
-  claim outside the key facts) and is kept as it ran.
-- **Hand check:** a person scored the three items behind the HOLD blind (s04, s07, s10, six
-  summaries). All 18 key-fact calls matched the judge. On extras the judge flagged two small
-  overreaches the person missed on a first read; neither claim appears in the passage.
+- **Negative control, old prompt** (`scripts/judge_control.py`): 9 of 10 deliberately bad
+  summaries scored at most one key fact and at least one unsupported claim. The tenth scored 0 of 3
+  facts but no extras: every error in it was a wrong version of a key fact, which that
+  judge counted only as a miss. The current prompt asks for both a miss and a false positive. That control
+  was mis-built (it had no claim outside the key facts) and is kept as it ran.
+- **Hand check, old prompt:** a person scored the three items behind the HOLD blind (s04, s07,
+  s10, six summaries). All 18 key-fact calls matched the judge. On extras the judge flagged two
+  small overreaches the person missed on a first read; neither claim appears in the passage.
 - **Run to run:** 3 of 20 judge records differed between the runs. Each run regenerates the
   summaries too, so that number mixes arm and judge variation; the verdict did not change.
 
-## Judge change: gpt-6.1-sol to gpt-6.2-sol (2026-11-17)
+## Judge change: gpt-6.1-sol to gpt-6.2-sol (2026-11-17, old judge prompt)
 
 The summaries-facts judge moved to `gpt-6.2-sol`. The pass rule was written down before any
 gpt-6.2-sol call: pass the negative control at least as well as gpt-6.1-sol (9 of 10), zero judge
@@ -171,7 +188,7 @@ calibration check, not a pinbench verdict; no command compares two judges.
 - **Cost of the check:** $0.10 (control $0.022, re-judging 40 summaries $0.083).
 - **Comparability:** runs judged by gpt-6.1-sol are not comparable to runs judged by gpt-6.2-sol.
 
-## Calibration check: gpt-6.2-astra as the summaries-facts judge (2026-11-19)
+## Calibration check: gpt-6.2-astra as the summaries-facts judge (2026-11-19, old judge prompt)
 
 The same check that qualified `gpt-6.2-sol`, run with `gpt-6.2-astra` on a scratch
 copy of the suite. It records how `gpt-6.2-astra` does on the check that qualified `gpt-6.2-sol`,

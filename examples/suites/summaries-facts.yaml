@@ -1,20 +1,23 @@
 # The summaries suite's ten passages and task, scored by a fixed judge instead of blind votes.
 # Each item lists three key facts, each at its core, that a faithful 2-3 sentence summary should
-# carry (recall); the judge also counts claims the passage does not support (extra). Use it when outputs are close
-# enough that an A/B vote is mostly taste.
+# carry (recall); the judge also counts claims the passage does not support (false_positive). Use it when
+# outputs are close enough that an A/B vote is mostly taste.
 #
-# Policy: pinbench's strict default for recall (0.0) and 0.0 for extras, frozen before the full
-# run. A HOLD here means re-run or hand-check the judge's notes, not reject. Extras are 0.0, not
-# the review suite's 0.5, because an extra here is an invented claim, not an off-rubric finding.
+# Policy: pinbench's strict default for recall (0.0) and 0.0 for false positives, frozen before the
+# full run. A HOLD here means re-run or hand-check the judge's notes, not reject. False positives
+# get no allowance (0.0): a summary should state nothing the passage does not support. A wrong
+# version of a key fact is both a recall miss and a false positive.
 # - judge gpt-6.2-sol: from neither arm's vendor when comparing Claude and Gemini. The 3000
 #   ceiling leaves room for reasoning tokens, which count against max_output_tokens (no truncation
 #   in 50 gpt-6.2-sol calls; at most 214 output tokens on the 40 re-judge calls; control calls
 #   recorded no token counts).
-# Calibrated 2026-10-29: the first probe's points carried finer detail (which fields bulk edit
+# The current judge prompt has not been calibrated on this suite. The notes below record work done
+# with an earlier prompt, which had a single extra count.
+# Point rewrite, 2026-10-29: the first probe's points carried finer detail (which fields bulk edit
 # changes, which keys navigate), and the judge failed accurate summaries that left it out, as a
 # short summary should. Points now state the core fact only. The rewrite was uniform across all
 # 30 points and both arms; on the probe it helped the candidate more (s02: candidate 1/3,
-# incumbent 2/3 under the old points). No rubric, policy or judge change after this commit.
+# incumbent 2/3 under the old points).
 #
 # Judge changed 2026-11-17: gpt-6.1-sol -> gpt-6.2-sol, rubric, points and policy unchanged. Runs
 # judged before this (the 2026-10-29 Argon runs) used gpt-6.1-sol and are not comparable to runs
@@ -35,12 +38,11 @@ policy:
 judge:
   model: gpt-6.2-sol
   max_output_tokens: 3000
-  rubric: 'You are checking a short summary of a passage. Judge it only against the given rubric points;
-    each names one key fact a faithful summary should carry, stated at its core. A point is satisfied
+  rubric: 'You are checking a short summary of a passage. Each rubric point
+    names one key fact a faithful summary should carry, stated at its core. A point is satisfied
     when the summary states that core fact, in any words; it does not also need the passage''s finer details,
     since a 2-3 sentence summary must leave some out. A point the summary gets wrong, or only hints at,
-    is not satisfied. Count as an extra finding each claim in the summary that the passage does not support:
-    an invented, wrong or distorted detail. Accurate details beyond the rubric points are not extra findings.'
+    is not satisfied.'
 items:
 - id: s01
   input: The Maple Hollow town council met on Tuesday evening to discuss the proposed resurfacing of Elm

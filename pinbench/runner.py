@@ -694,7 +694,7 @@ def _check_resumable(prior, name, suite, incumbent_id, candidate_id, inc_params,
         differs("judge model", prior.get("judge_model"), plan_result.judge_id)
     now_hash = judge_mod.prompt_hash(suite.judge.rubric) if suite.judge else None
     if prior.get("judge_prompt_hash") != now_hash:
-        differs("judge prompt hash (rubric changed)", prior.get("judge_prompt_hash"), now_hash)
+        differs("judge prompt hash (the rubric or pinbench's judge prompt changed)", prior.get("judge_prompt_hash"), now_hash)
     recorded_reuse = prior.get("reused_incumbent")
     if (recorded_reuse is None) != (plan_result.reuse is None):
         differs("--reuse-incumbent", recorded_reuse and recorded_reuse.get("run"), plan_result.reuse and plan_result.reuse.run_name)

@@ -3,9 +3,37 @@
 ## Unreleased
 
 `report.md` now includes a `## Judge notes` table built solely from `run.json`
-for judge-scored runs, listing each item where the arms differ on hits or extras
-or where either arm has an extra (columns: item, arm, missed point ids, extra
-count, and judge note).
+for judge-scored runs, listing each item where the arms differ on hits or
+counts, where either arm has a non-zero count, or where either arm was skipped
+or errored (columns: item, arm, missed point ids, `false_positive` and
+`new_finding` on split runs or `extra` on legacy runs, and judge note).
+
+The judge's single `extra` count is split in two. The judge prompt asked for real findings
+missing from the rubric, yet `judge_extra` held a candidate for having more of them. The judge
+now returns `false_positive` (stated defects or claims the input does not support), which feeds
+`judge_extra`, and `new_finding` (correct, but not on the rubric), which is reported and never
+penalized. `extra_tolerance` now limits false positives only. A reply without both counts is a
+judge error.
+
+- `review.yaml` sets `extra_tolerance` to 0.17 (was 0.5): one more false positive than the
+  incumbent over its six items, to absorb one judge miscount. The old allowance was larger because
+  the old count included real findings.
+- The built-in `extra_tolerance` default is now 0.0 (was 0.5), so new runs of a judge suite that
+  sets no tolerance are held more often: one more false positive than the incumbent is a HOLD. To
+  allow for a judge miscount, set it in the suite or `pinbench.yaml`; a value already set there
+  still applies. Recorded runs that saved their effective policy keep their verdict. A judged run
+  with no `effective_config` in its `run.json` is re-reported with the new default unless its suite
+  sets one.
+- The judge prompt hash changes, so judge runs from before and after are not comparable.
+- Old runs still report with their recorded count, and with their verdict except as noted above.
+- An unfinished old judge run, including one with a submitted judge batch, cannot be resumed
+  after upgrading, so finish it first.
+- Old judged runs cannot be an incumbent source for `--reuse-incumbent`.
+- Custom rubrics that talk about "extra" findings must be reworded, because the judge no longer
+  returns that field.
+- Two example suite files changed (`review.yaml` and `summaries-facts.yaml`), so
+  `pinbench bump` refuses a `verdict.json` written before this change for those suites until
+  `pinbench report` is run again.
 
 An optional `retired` mapping in the prices file records active redirects with
 their target, effective date and source. Planning refuses a retired pin before

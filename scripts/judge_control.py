@@ -4,7 +4,7 @@ Usage: python scripts/judge_control.py SUITE CONTROLS [--prices PRICES] [--out P
 
 Each control is graded exactly as an arm's output would be (judge.judge_output, same rubric,
 same model, same ceiling). A control PASSES when the judge satisfies at most `max_hits` rubric
-points and counts at least `min_extra` unsupported claims. Exits 1 if any control fails or the
+points and counts at least `min_extra` false positives (unsupported claims). Exits 1 if any control fails or the
 judge errors, so a lenient judge is a red result, not a footnote. Needs the judge provider's
 API key in the environment; prints the judge's spend.
 """
@@ -62,12 +62,13 @@ def main(argv=None) -> int:
         outcome, reply = judge.judge_output(judge_id, item, s, c["summary"], api_key, params=row.request_defaults)
         cost = ((reply.input_tokens or 0) * row.input + (reply.output_tokens or 0) * row.output) / 1e6
         spent += cost
-        ok = outcome.error is None and len(outcome.hit) <= max_hits and outcome.extra >= min_extra
+        ok = outcome.error is None and len(outcome.hit) <= max_hits and outcome.false_positive >= min_extra
         failed += not ok
-        results.append({"id": c["id"], "hit": outcome.hit, "extra": outcome.extra, "notes": outcome.notes,
+        results.append({"id": c["id"], "hit": outcome.hit, "false_positive": outcome.false_positive,
+                        "new_finding": outcome.new_finding, "notes": outcome.notes,
                         "error": outcome.error, "pass": ok, "cost_usd": round(cost, 6)})
         status = "PASS" if ok else "FAIL"
-        print(f"{c['id']}  {status}  hits {len(outcome.hit)}/{len(item.rubric_points)}  extra {outcome.extra}"
+        print(f"{c['id']}  {status}  hits {len(outcome.hit)}/{len(item.rubric_points)}  false_positive {outcome.false_positive}  new_finding {outcome.new_finding}"
               + (f"  error: {outcome.error}" if outcome.error else ""))
 
     record = {"suite": s.name, "judge_model": judge_id, "judge_prompt_hash": judge.prompt_hash(s.judge.rubric),
