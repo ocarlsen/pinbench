@@ -253,7 +253,9 @@ def test_plan_batch_has_no_per_call_timeout(tmp_path, monkeypatch, capsys):
                    "--incumbent", "claude-sonnet-5-5", "--candidate", "claude-haiku-5-5",
                    "--batch", "--timeout", "120"])
     assert rc == 0
-    assert "timeout: 120s" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "timeout: 120s" not in captured.out
+    assert "--timeout is ignored with --batch" in captured.err
 
 
 def test_plan_batch_prints_discounted_estimate(tmp_path, fake_http):

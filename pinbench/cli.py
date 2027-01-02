@@ -400,7 +400,8 @@ def _add_arm_args(p):
     p.add_argument("--candidate", required=True)
     p.add_argument("--cap", type=float, default=None)
     p.add_argument("--timeout", type=_positive_int, dest="timeout_s", metavar="SECONDS",
-                   help="override timeout_s for each synchronous arm or judge call (default 60; unused with --batch)")
+                   help="seconds per synchronous arm or judge call (defaults to timeout_s in the suite, "
+                        "then pinbench.yaml, then 60 seconds. Ignored with --batch)")
     p.add_argument("--limit", type=_positive_int, default=None)
     p.add_argument("--prices", default=None)
     p.add_argument("--state", default=None)
@@ -488,6 +489,8 @@ def build_parser():
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "batch", False) and args.timeout_s is not None:
+        print("note: --timeout is ignored with --batch", file=sys.stderr)
     try:
         return args.func(args)
     except resume_mod.RunInterrupted as exc:

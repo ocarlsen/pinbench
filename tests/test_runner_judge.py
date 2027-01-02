@@ -284,6 +284,14 @@ def test_timeout_defaults_to_60(tmp_path, fake_adapter):
 import pytest
 
 
+def test_bad_suite_timeout_names_the_setting_before_any_call(tmp_path, fake_adapter):
+    s = _judge_suite(tmp_path, n=1)
+    s.timeout_s = 0
+    with pytest.raises(runner.PlanRefused, match="suite timeout_s"):
+        runner.run(s, INC_ID, CAND_ID, _prices(tmp_path), cap_usd=1.0, state_dir=tmp_path)
+    assert fake_adapter.call_count == 0
+
+
 @pytest.mark.parametrize("bad", [0, -1, True, "60", float("inf"), float("nan")])
 def test_non_positive_timeout_refused_before_any_call(tmp_path, fake_adapter, bad):
     s = _judge_suite(tmp_path, n=1)

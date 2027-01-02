@@ -1,6 +1,6 @@
 """Negative control for a judge suite: send deliberately bad summaries through its judge.
 
-Usage: python scripts/judge_control.py SUITE CONTROLS [--prices PRICES] [--out PATH]
+Usage: python scripts/judge_control.py SUITE CONTROLS [--config PATH] [--prices PRICES] [--out PATH]
 
 Each control is graded exactly as an arm's output would be (judge.judge_output, same rubric,
 same model, same ceiling). A control PASSES when the judge satisfies at most `max_hits` rubric
@@ -22,20 +22,23 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pinbench import config as config_mod, judge, prices as prices_mod, providers, suite as suite_mod  # noqa: E402
+from pinbench import cli_config, config as config_mod, judge, prices as prices_mod, providers, suite as suite_mod  # noqa: E402
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("suite")
     ap.add_argument("controls")
-    ap.add_argument("--prices", default="examples/prices.yaml")
+    ap.add_argument("--config", help="path to pinbench.yaml (default: walk up from cwd)")
+    ap.add_argument("--prices", help="override paths.prices from pinbench.yaml")
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
 
     try:
-        s = suite_mod.load(args.suite)
-        timeout_s, _ = config_mod.resolve_timeout(None, s.timeout_s, config_mod.load_effective())
+        config = cli_config.load_config(args)
+        s, _ = cli_config.load_suite_with_config(args.suite, config)
+        timeout_s, _ = config_mod.resolve_timeout(None, s.timeout_s, config)
+        prices_path = cli_config.resolved_paths(args, config)["prices"][0]
     except (config_mod.ConfigError, suite_mod.SuiteError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -51,7 +54,7 @@ def main(argv=None) -> int:
     items = {i.id: i for i in s.items}
 
     judge_id = s.judge.model
-    row = prices_mod.price_row(prices_mod.load(args.prices), judge_id)
+    row = prices_mod.price_row(prices_mod.load(prices_path), judge_id)
     if row is None:
         print(f"error: no price row for judge {judge_id}", file=sys.stderr)
         return 2

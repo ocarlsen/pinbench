@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+`plan` and `run` read the per-call timeout from the suite's `timeout_s`, then
+`pinbench.yaml`, then fall back to 60 seconds. `--timeout` overrides all three.
+`plan` prints the effective timeout. Both commands flag an explicit `--timeout`
+with `--batch` as ignored. `scripts/judge_control.py` accepts `--config` and uses
+the same timeout, judge and prices defaults as `run`.
+
 The judge's single `extra` count is split in two. The judge prompt asked for real findings
 missing from the rubric, yet `judge_extra` held a candidate for having more of them. The judge
 now returns `false_positive` (stated defects or claims the input does not support), which feeds

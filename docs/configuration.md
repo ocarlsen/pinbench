@@ -45,8 +45,11 @@ Precedence, applied the same way everywhere:
 | 4. built-in default | `cap_usd: null` (a cap must come from somewhere), `timeout_s: 60`, `judge.model: claude-opus-5-5`, `.pinbench` for `paths.runs`, etc. |
 
 `timeout_s` is a positive integer in seconds. It applies to each synchronous arm or judge
-call. The judge control script also uses the suite's timeout, falling back to the nearest
-`pinbench.yaml` and then 60 seconds.
+call. The judge control script uses the suite's timeout, then the project setting,
+then 60 seconds. Like `run`, it reads the nearest `pinbench.yaml` unless you pass
+`--config PATH`. The same file supplies judge and policy defaults and the prices
+path. Use `--prices PATH` to override that path. An invalid config stops the script
+before it calls the judge.
 
 Paths:
 

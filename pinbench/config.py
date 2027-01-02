@@ -234,7 +234,7 @@ def resolve_cap(cli_cap: Optional[float], suite_cap: Optional[float], config: Co
     return BUILTIN_DEFAULTS["cap_usd"], "default"
 
 
-def resolve_timeout(cli_timeout: Optional[int], suite_timeout: Optional[int], config: Config):
+def resolve_timeout(cli_timeout: Optional[float], suite_timeout: Optional[int], config: Optional[Config] = None):
     """(seconds, source) for synchronous arm and judge calls."""
     if cli_timeout is not None:
         return cli_timeout, "cli"

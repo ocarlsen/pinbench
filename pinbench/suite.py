@@ -217,13 +217,12 @@ def raw_load(path) -> dict:
 
 
 def peek_overrides(path) -> dict:
-    """{"cap_usd": bool, "timeout_s": bool, "judge": set-of-keys, "policy": set-of-keys} -- which of those a
+    """{"cap_usd": bool, "judge": set-of-keys, "policy": set-of-keys} -- which of those a
     suite's own file sets explicitly, for a caller (e.g. `pinbench config`) that reports
     where each effective value came from."""
     raw = raw_load(path)
     return {
         "cap_usd": "cap_usd" in raw,
-        "timeout_s": "timeout_s" in raw,
         "judge": set((raw.get("judge") or {}).keys()),
         "policy": set((raw.get("policy") or {}).keys()),
     }

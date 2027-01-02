@@ -51,6 +51,9 @@ The summaries suite is 10 short passages; the live run below cost about two cent
 across providers, also export `OPENAI_API_KEY` or `GEMINI_API_KEY` and pass that provider's
 model id (some OpenAI models require a verified organization).
 
+For long inputs, set `timeout_s: 120` in your suite or `pinbench.yaml`. Use
+`--timeout SECONDS` to override it for one run. `plan` shows the timeout per synchronous call.
+
 Your app reads its model id from the pins file, so merging a bump PR is what switches it:
 
 ```python
