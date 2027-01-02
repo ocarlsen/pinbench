@@ -83,12 +83,14 @@ def cmd_config(args):
         suite = suite_mod.load(args.suite, judge_defaults=judge_defaults, policy_defaults=policy_defaults)
 
     cap_usd, cap_source = config_mod.resolve_cap(None, suite.cap_usd if suite else None, config)
+    timeout_s, timeout_source = config_mod.resolve_timeout(None, suite.timeout_s if suite else None, config)
 
     config_file = config_mod.display_path(config.path) if config.path else "(none found; using built-in defaults)"
     print(f"config file: {config_file}")
     if config.content_hash:
         print(f"config hash: {config.content_hash}")
     print(f"cap_usd: {cap_usd}  (source: {cap_source})")
+    print(f"timeout_s: {timeout_s}  (source: {timeout_source})")
 
     print("judge:")
     for key, value, source in _judge_rows(suite, judge_defaults, judge_sources, overrides["judge"]):

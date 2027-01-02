@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+`plan` and `run` read the per-call timeout from the suite's `timeout_s`, then
+`pinbench.yaml`, then fall back to 60 seconds. `--timeout` overrides all three.
+`plan` prints the effective timeout. Both commands flag an explicit `--timeout`
+with `--batch` as ignored. `scripts/judge_control.py` accepts `--config` and uses
+the same timeout, judge and prices defaults as `run`.
+
 `report.md` now includes a `## Judge notes` table built solely from `run.json`
 for judge-scored runs, listing each item where the arms differ on hits or
 counts, where either arm has a non-zero count, or where either arm was skipped

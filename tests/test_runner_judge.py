@@ -262,6 +262,16 @@ def test_timeout_reaches_every_arm_and_judge_call(tmp_path, fake_adapter):
     assert record["timeout_s"] == 600
 
 
+def test_suite_timeout_reaches_both_arms_and_judge(tmp_path, fake_adapter):
+    s = _judge_suite(tmp_path, n=1)
+    s.timeout_s = 240
+    _register_judge_replies(fake_adapter, s, "claude-judge")
+    record = runner.run(s, INC_ID, CAND_ID, _prices(tmp_path), cap_usd=1.0, state_dir=tmp_path / "state",
+                        suite_path="x", name="tsuite")
+    assert fake_adapter.timeouts == [240] * 4
+    assert record["timeout_s"] == 240
+
+
 def test_timeout_defaults_to_60(tmp_path, fake_adapter):
     s = _judge_suite(tmp_path, n=1)
     p = _prices(tmp_path)
@@ -272,6 +282,14 @@ def test_timeout_defaults_to_60(tmp_path, fake_adapter):
 
 
 import pytest
+
+
+def test_bad_suite_timeout_names_the_setting_before_any_call(tmp_path, fake_adapter):
+    s = _judge_suite(tmp_path, n=1)
+    s.timeout_s = 0
+    with pytest.raises(runner.PlanRefused, match="suite timeout_s"):
+        runner.run(s, INC_ID, CAND_ID, _prices(tmp_path), cap_usd=1.0, state_dir=tmp_path)
+    assert fake_adapter.call_count == 0
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, "60", float("inf"), float("nan")])

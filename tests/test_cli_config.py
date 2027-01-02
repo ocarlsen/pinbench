@@ -3,6 +3,8 @@ cap-required-everywhere, and the report header's config path/hash."""
 
 import json
 
+import pytest
+
 from pinbench import cli
 
 
@@ -54,6 +56,7 @@ def test_config_command_no_file_shows_builtin_defaults(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert "none found" in out
     assert "cap_usd: None  (source: default)" in out
+    assert "timeout_s: 60  (source: default)" in out
     assert "model: 'claude-opus-5-5'  (source: default)" in out
 
 
@@ -100,11 +103,49 @@ def test_config_command_unknown_key_refused(tmp_path, monkeypatch, capsys):
 
 def test_config_command_with_suite_shows_suite_sourced_values(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    suite_path = _suite(tmp_path, extra="cap_usd: 3.5\n")
+    suite_path = _suite(tmp_path, extra="cap_usd: 3.5\ntimeout_s: 180\n")
     rc = cli.main(["config", "--suite", str(suite_path)])
     assert rc == 0
     out = capsys.readouterr().out
     assert "cap_usd: 3.5  (source: suite)" in out
+    assert "timeout_s: 180  (source: suite)" in out
+
+
+@pytest.mark.parametrize("config, suite, flags, expected, source", [
+    ("", "", [], 60, "default"),
+    ("timeout_s: 120\n", "", [], 120, "config"),
+    ("timeout_s: 120\n", "timeout_s: 300\n", [], 300, "suite"),
+    ("timeout_s: 120\n", "timeout_s: 300\n", ["--timeout", "60"], 60, "cli"),
+])
+def test_plan_and_run_agree_on_timeout(tmp_path, monkeypatch, fake_adapter, capsys,
+                                       config, suite, flags, expected, source):
+    monkeypatch.chdir(tmp_path)
+    _write(tmp_path / "pinbench.yaml", config)
+    path = _suite(tmp_path, extra=suite)
+    args = [str(path), "--incumbent", "gpt-5-mini", "--candidate", "gpt-4o-mini",
+            "--prices", str(_prices(tmp_path)), "--cap", "1", *flags]
+    assert cli.main(["plan", *args]) == 0
+    assert f"timeout: {expected}s" in capsys.readouterr().out
+    assert fake_adapter.call_count == 0
+    assert cli.main(["run", *args, "--name", "timed"]) == 0
+    assert fake_adapter.timeouts == [expected] * 4
+    record = json.loads((tmp_path / ".pinbench/runs/timed/run.json").read_text())
+    assert record["timeout_s"] == expected
+    assert record["effective_config"]["timeout_s"] == {"value": expected, "source": source}
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "true", "1.5", "'60'", "null"])
+@pytest.mark.parametrize("where", ["suite", "config"])
+def test_bad_timeout_refused_before_spend(tmp_path, monkeypatch, fake_adapter, capsys, bad, where):
+    monkeypatch.chdir(tmp_path)
+    setting = f"timeout_s: {bad}\n"
+    if where == "config":
+        _write(tmp_path / "pinbench.yaml", setting)
+    path = _suite(tmp_path, extra=setting if where == "suite" else "")
+    assert cli.main(["run", str(path), "--incumbent", "gpt-5-mini", "--candidate", "gpt-4o-mini",
+                     "--prices", str(_prices(tmp_path)), "--cap", "1"]) == 1
+    assert "timeout_s" in capsys.readouterr().err
+    assert fake_adapter.call_count == 0
 
 
 def test_run_refuses_with_no_cap_anywhere(tmp_path, monkeypatch, fake_adapter, capsys):

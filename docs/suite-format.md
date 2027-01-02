@@ -6,6 +6,8 @@ A suite is a frozen set of inputs in `suite.yaml` (or `.json` with the same keys
 
 - `task`: the system prompt for both arms
 - `max_output_tokens`: the output ceiling for both arms
+- `timeout_s` (optional): positive whole seconds per synchronous arm or judge call.
+  For long inputs, set e.g. `timeout_s: 600`. See [Configuration](configuration.md) for precedence.
 - `params` (optional): extra sampling params sent to both arms verbatim. Empty by default; set
   `params: {temperature: 0}` only if you want it and your models accept it.
 - `scoring`: `labels: exact | contains | regex | none | judge`, a `normalize` list, and

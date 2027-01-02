@@ -1,6 +1,6 @@
 """Load and resolve pinbench.yaml: an optional project config file.
 
-Keys: `cap_usd` (a default cost cap), `judge` (a fallback judge block: model,
+Keys: `cap_usd` (a default cost cap), `timeout_s` (per sync call), `judge` (a fallback judge block: model,
 max_output_tokens, rubric), `paths` (pins/prices/suites/runs, relative to the config
 file's own directory), `policy` (fallback policy values any suite can override).
 
@@ -27,7 +27,7 @@ import yaml
 
 CONFIG_FILENAME = "pinbench.yaml"
 
-_TOP_KEYS = {"cap_usd", "judge", "paths", "policy"}
+_TOP_KEYS = {"cap_usd", "timeout_s", "judge", "paths", "policy"}
 _FORBIDDEN_TOP_KEYS = {"incumbent", "candidate"}
 _JUDGE_KEYS = {"model", "max_output_tokens", "rubric"}
 _PATH_KEYS = {"pins", "prices", "runs"}
@@ -41,6 +41,7 @@ _POLICY_KEYS = _POLICY_INT_KEYS | _POLICY_FLOAT_KEYS | _POLICY_BOOL_KEYS
 # suite's own `judge:` block still wins over both.
 BUILTIN_DEFAULTS = {
     "cap_usd": None,
+    "timeout_s": 60,
     "judge": {"model": "claude-opus-5-5", "max_output_tokens": 4096, "rubric": None},
     "paths": {
         "pins": "examples/pins.yaml",
@@ -112,6 +113,13 @@ def check_cap_usd(value, key="cap_usd") -> float:
     return float(value)
 
 
+def check_timeout_s(value) -> int:
+    """As for --timeout, YAML must give a positive whole number of seconds."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"timeout_s={value!r}: must be a positive integer")
+    return value
+
+
 def _validate_judge(raw_judge):
     unknown = set(raw_judge) - _JUDGE_KEYS
     if unknown:
@@ -181,6 +189,8 @@ def load(path) -> Config:
 
     if "cap_usd" in raw:
         check_cap_usd(raw["cap_usd"])
+    if "timeout_s" in raw:
+        check_timeout_s(raw["timeout_s"])
     if "judge" in raw:
         if not isinstance(raw["judge"], dict):
             raise ConfigError(f"{path}: judge must be a mapping")
@@ -222,6 +232,17 @@ def resolve_cap(cli_cap: Optional[float], suite_cap: Optional[float], config: Co
     if config_cap is not None:
         return float(config_cap), "config"
     return BUILTIN_DEFAULTS["cap_usd"], "default"
+
+
+def resolve_timeout(cli_timeout: Optional[float], suite_timeout: Optional[int], config: Optional[Config] = None):
+    """(seconds, source) for synchronous arm and judge calls."""
+    if cli_timeout is not None:
+        return cli_timeout, "cli"
+    if suite_timeout is not None:
+        return suite_timeout, "suite"
+    if config and "timeout_s" in config.raw:
+        return config.raw["timeout_s"], "config"
+    return BUILTIN_DEFAULTS["timeout_s"], "default"
 
 
 def resolve_paths(cli_overrides: dict, config: Config):

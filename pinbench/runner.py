@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from . import config as config_mod
 from . import cost as cost_mod
 from . import judge as judge_mod
 from . import prices as prices_mod
@@ -768,7 +769,7 @@ def _require_new_run(state_dir, run_name):
 def _run(
     suite, incumbent_id, candidate_id, prices, cap_usd, limit=None, name=None, state_dir=".pinbench",
     suite_path=None, allow_self_judge=False, effective_config=None,
-    batch=False, reuse_incumbent=None, poll_interval_s=30, max_wait_s=86400, timeout_s=DEFAULT_TIMEOUT_S,
+    batch=False, reuse_incumbent=None, poll_interval_s=30, max_wait_s=86400, timeout_s=None,
     batch_judge=False, resume=None, sleep_fn=None, hold_judge_on_errors=False, _stack=None,
 ):
     """Run both arms over the suite. Raises PlanRefused or RunCapExceeded before any call.
@@ -778,6 +779,9 @@ def _run(
     in run.json so `pinbench report` can reload this exact suite later (judge/policy
     fallbacks included) even if pinbench.yaml has since changed, and so the report header
     can name which config file, if any, this run used.
+
+    The CLI passes the resolved `timeout_s`. Direct callers can pass one too. Without it
+    we use the suite's timeout or the built-in default, without reading the working directory.
 
     `batch=True` sends every Anthropic arm (and the judge, if any) as a Message Batch at the
     batch discount instead of one call per item -- see `batch.run_batch`. The pre-spend
@@ -797,8 +801,10 @@ def _run(
     if cap_usd is None:
         raise PlanRefused("a cost cap is required: set --cap, the suite's cap_usd, or pinbench.yaml's cap_usd")
 
+    timeout_s, timeout_source = config_mod.resolve_timeout(timeout_s, suite.timeout_s)
     if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or not math.isfinite(timeout_s) or timeout_s <= 0:
-        raise PlanRefused(f"--timeout must be a positive number of seconds, got {timeout_s!r}")
+        setting = "suite timeout_s" if timeout_source == "suite" else "--timeout"
+        raise PlanRefused(f"{setting} must be a positive number of seconds, got {timeout_s!r}")
     if (batch or batch_judge) and poll_interval_s < 1:
         raise PlanRefused(f"poll interval must be at least 1 second, got {poll_interval_s}")
     if hold_judge_on_errors and not batch_judge:

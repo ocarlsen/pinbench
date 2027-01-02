@@ -97,6 +97,9 @@ def cmd_plan(args):
         if judge_batched:
             line += f"  [batch]  batch_multiplier {judge_price.batch_multiplier} (prices.yaml)"
         print(line)
+    if not args.batch:
+        timeout_s, _ = config_mod.resolve_timeout(args.timeout_s, suite.timeout_s, config)
+        print(f"timeout: {timeout_s}s per synchronous call")
     total = result.estimate.total_usd
     if cap_usd is None:
         print(f"total est ${total:.4f}  (no cap given)")
@@ -118,7 +121,10 @@ def cmd_run(args):
     paths = cli_config.resolved_paths(args, config)
     prices = prices_mod.load(paths["prices"][0])
     cap_usd, cap_source = config_mod.resolve_cap(args.cap, suite.cap_usd, config)
+    timeout_s, timeout_source = config_mod.resolve_timeout(args.timeout_s, suite.timeout_s, config)
     effective["cap_usd"] = {"value": cap_usd, "source": cap_source}
+    if not args.batch:
+        effective["timeout_s"] = {"value": timeout_s, "source": timeout_source}
     effective["paths"] = {k: {"value": v, "source": s} for k, (v, s) in paths.items()}
     try:
         record = runner_mod.run(
@@ -138,7 +144,7 @@ def cmd_run(args):
             batch_judge=args.batch_judge,
             poll_interval_s=args.poll_interval,
             max_wait_s=args.max_wait,
-            timeout_s=args.timeout_s,
+            timeout_s=timeout_s,
             resume=args.resume,
             hold_judge_on_errors=args.hold_judge_on_errors,
         )
@@ -209,7 +215,7 @@ def _resume_command(args, run_name):
         parts.append("--batch-judge")
     if args.hold_judge_on_errors:
         parts.append("--hold-judge-on-errors")
-    if args.timeout_s != runner_mod.DEFAULT_TIMEOUT_S:
+    if args.timeout_s is not None:
         parts += ["--timeout", str(args.timeout_s)]
     parts += ["--resume", run_name]
     return " ".join(shlex.quote(p) for p in parts)
@@ -393,6 +399,9 @@ def _add_arm_args(p):
     p.add_argument("--incumbent", required=True)
     p.add_argument("--candidate", required=True)
     p.add_argument("--cap", type=float, default=None)
+    p.add_argument("--timeout", type=_positive_int, dest="timeout_s", metavar="SECONDS",
+                   help="seconds per synchronous arm or judge call (defaults to timeout_s in the suite, "
+                        "then pinbench.yaml, then 60 seconds. Ignored with --batch)")
     p.add_argument("--limit", type=_positive_int, default=None)
     p.add_argument("--prices", default=None)
     p.add_argument("--state", default=None)
@@ -430,7 +439,6 @@ def build_parser():
     p_run.add_argument("--name", default=None, help="run directory name (default: suite-UTCstamp-random); refused if runs/NAME has run.json or batch.json unless --resume NAME")
     p_run.add_argument("--hold-judge-on-errors", action="store_true", dest="hold_judge_on_errors", help="with --batch-judge: submit the judge batch only if the arm phase finished with every arm succeeded or truncated; otherwise stop resumable (exit 6) and print the resume command")
     p_run.add_argument("--resume", default=None, metavar="NAME", help="continue the stopped or crashed run NAME: skips finished items, re-runs errored and never-attempted ones, counts spend so far against --cap; refuses unless suite, arms, request params, judge and reuse source match what the run recorded")
-    p_run.add_argument("--timeout", type=_positive_int, default=runner_mod.DEFAULT_TIMEOUT_S, dest="timeout_s", help="seconds to wait for each arm and judge call before giving up (default 60; not used with --batch)")
     p_run.add_argument("--poll-interval", type=_positive_int, default=30, dest="poll_interval", help="seconds between batch status polls (--batch or --batch-judge)")
     p_run.add_argument("--max-wait", type=int, default=86400, dest="max_wait", help="seconds to wait for a batch before giving up, leaving it running (--batch or --batch-judge)")
     p_run.set_defaults(func=cmd_run)
@@ -471,7 +479,7 @@ def build_parser():
     p_bump.set_defaults(func=cmd_bump)
 
     p_config = sub.add_parser("config", help="print the effective settings and where each came from")
-    p_config.add_argument("--suite", default=None, help="also resolve this suite's cap_usd/judge/policy overrides")
+    p_config.add_argument("--suite", default=None, help="also resolve this suite's cap_usd/timeout_s/judge/policy overrides")
     _add_config_arg(p_config)
     p_config.set_defaults(func=cli_config.cmd_config)
 
@@ -481,6 +489,8 @@ def build_parser():
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "batch", False) and args.timeout_s is not None:
+        print("note: --timeout is ignored with --batch", file=sys.stderr)
     try:
         return args.func(args)
     except resume_mod.RunInterrupted as exc:

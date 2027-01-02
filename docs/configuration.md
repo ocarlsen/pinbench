@@ -10,6 +10,7 @@ Without one, every setting falls back to the built-in default.
 ```yaml
 # pinbench.yaml
 cap_usd: 0.50
+timeout_s: 120
 judge:
   model: claude-opus-5-5
   max_output_tokens: 4096
@@ -38,10 +39,17 @@ Precedence, applied the same way everywhere:
 
 | precedence | example |
 |---|---|
-| 1. CLI flag | `--cap 0.75` |
-| 2. the suite's own value | a suite's top-level `cap_usd:`, or its `judge:`/`policy:` block |
-| 3. `pinbench.yaml` | this file's `cap_usd`, `judge`, `paths`, `policy` |
-| 4. built-in default | `cap_usd: null` (a cap must come from somewhere), `judge.model: claude-opus-5-5`, `.pinbench` for `paths.runs`, etc. |
+| 1. CLI flag | `--cap 0.75`, `--timeout 300` |
+| 2. the suite's own value | a suite's top-level `cap_usd` or `timeout_s`, or its `judge:`/`policy:` block |
+| 3. `pinbench.yaml` | this file's `cap_usd`, `timeout_s`, `judge`, `paths`, `policy` |
+| 4. built-in default | `cap_usd: null` (a cap must come from somewhere), `timeout_s: 60`, `judge.model: claude-opus-5-5`, `.pinbench` for `paths.runs`, etc. |
+
+`timeout_s` is a positive integer in seconds. It applies to each synchronous arm or judge
+call. The judge control script uses the suite's timeout, then the project setting,
+then 60 seconds. Like `run`, it reads the nearest `pinbench.yaml` unless you pass
+`--config PATH`. The same file supplies judge and policy defaults and the prices
+path. Use `--prices PATH` to override that path. An invalid config stops the script
+before it calls the judge.
 
 Paths:
 
@@ -54,13 +62,14 @@ Paths:
   directory, so a `report.md` that `bump` commits never carries an absolute path.
 
 `pinbench config [--suite SUITE]` prints every effective setting and its tier; `--suite` also
-shows how that suite's own `cap_usd`/`judge`/`policy` fold in:
+shows how that suite's own `cap_usd`/`timeout_s`/`judge`/`policy` fold in:
 
 ```
 $ pinbench config --suite examples/suites/review.yaml
 config file: pinbench.yaml
 config hash: sha256:...
 cap_usd: 0.5  (source: config)
+timeout_s: 120  (source: config)
 judge:
   max_output_tokens: 4096  (source: suite)
   model: 'claude-opus-5-5'  (source: suite)

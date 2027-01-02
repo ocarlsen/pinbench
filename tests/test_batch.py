@@ -247,6 +247,17 @@ def test_batch_refuses_without_batch_multiplier(tmp_path, monkeypatch, fake_http
 
 # --- 3. plan --batch halves the estimate, arms and judge ------------------------------------
 
+def test_plan_batch_has_no_per_call_timeout(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    rc = cli.main(["plan", str(_write_suite(tmp_path)), "--prices", str(_write_prices(tmp_path)),
+                   "--incumbent", "claude-sonnet-5-5", "--candidate", "claude-haiku-5-5",
+                   "--batch", "--timeout", "120"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "timeout: 120s" not in captured.out
+    assert "--timeout is ignored with --batch" in captured.err
+
+
 def test_plan_batch_prints_discounted_estimate(tmp_path, fake_http):
     suite_path = _write_suite(tmp_path, judge=True)
     prices = prices_mod.load(_write_prices(tmp_path))

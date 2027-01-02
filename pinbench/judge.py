@@ -25,6 +25,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Optional
 
+from . import config as config_mod
 from . import cost as cost_mod
 from . import providers
 from . import resume as resume_mod
@@ -79,7 +80,7 @@ class JudgeOutcome:
 
 
 # Per-call HTTP timeout (seconds) for sync arm and judge calls; `run --timeout` overrides it.
-DEFAULT_TIMEOUT_S = 60
+DEFAULT_TIMEOUT_S = config_mod.BUILTIN_DEFAULTS["timeout_s"]
 
 def prompt_hash(rubric: str) -> str:
     """sha256 of the fixed system prompt + this suite's rubric text.

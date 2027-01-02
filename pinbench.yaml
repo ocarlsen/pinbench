@@ -10,6 +10,10 @@
 # cap_usd. Still required somewhere -- a run with no cap anywhere refuses before spending.
 cap_usd: 0.50
 
+# Seconds per synchronous arm or judge call. The suite's timeout_s and the
+# --timeout flag take precedence. Omit this for the built-in 60 seconds.
+# timeout_s: 120
+
 # The judge block's FALLBACK: used only for a field a suite's own `judge:` block omits. A
 # suite's judge block always wins per key over this; this block always wins over the
 # built-in table in config.py. `examples/suites/review.yaml` sets its own judge.model and

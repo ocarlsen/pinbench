@@ -290,18 +290,21 @@ def test_exhausted_judge_429_stops_the_run(tmp_path, script, monkeypatch):
     assert list(judge) == ["call_order", judge["call_order"][0]] and "429" in judge[judge["call_order"][0]]["error"]
 
 
-def test_cli_quota_stop_exits_6_and_prints_the_resume_command(tmp_path, monkeypatch, script, capsys):
+@pytest.mark.parametrize("timeout", ["1500", "60"])
+def test_cli_quota_stop_exits_6_and_prints_the_resume_command(tmp_path, monkeypatch, script, capsys, timeout):
     env = Env(tmp_path)
+    (tmp_path / "pinbench.yaml").write_text("timeout_s: 200\n")
     monkeypatch.setattr(resume_mod.time, "sleep", lambda s: None)
     script.on(CAND, "Q1?", _rate_limited)
-    rc = _run_cli(tmp_path, monkeypatch, _args(env.suite_path, env.prices_path, "--timeout", "1500", name="q"))
+    rc = _run_cli(tmp_path, monkeypatch, _args(env.suite_path, env.prices_path, "--timeout", timeout, name="q"))
     assert rc == resume_mod.EXIT_QUOTA_STOP == 6
     err = capsys.readouterr().err
-    assert f"pinbench run {env.suite_path} --incumbent {INC} --candidate {CAND} --cap 5.0 --prices {env.prices_path} --timeout 1500 --resume q" in err
+    assert f"pinbench run {env.suite_path} --incumbent {INC} --candidate {CAND} --cap 5.0 --prices {env.prices_path} --timeout {timeout} --resume q" in err
     script.reset()
     rc = _run_cli(tmp_path, monkeypatch, ["run", str(env.suite_path), "--incumbent", INC, "--candidate", CAND, "--cap", "5.0",
-                                          "--prices", str(env.prices_path), "--timeout", "1500", "--resume", "q"])
+                                          "--prices", str(env.prices_path), "--timeout", timeout, "--resume", "q"])
     assert rc == 0 and env.load("q")["status"] == "complete"
+    assert env.load("q")["timeout_s"] == int(timeout)
 
 
 # --- 5. resume ------------------------------------------------------------------------------
