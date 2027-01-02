@@ -343,7 +343,8 @@ def _judge_counts_line(run: dict) -> Optional[str]:
 
 
 def _escape_md_cell(text: str) -> str:
-    return " ".join(str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")).replace("|", "\\|").strip()
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return " ".join(normalized.split("\n")).replace("|", "\\|").strip()
 
 
 def _judge_notes_markdown(run: dict) -> list[str]:
@@ -351,9 +352,9 @@ def _judge_notes_markdown(run: dict) -> list[str]:
 
     Includes one row per arm for every item where the arms differ on hits or on
     any count, where either arm has a count above zero, or where either arm was
-    skipped or errored. Shows `false_positive` and `new_finding` for split runs,
-    or `extra` for legacy runs. Returns an empty list when no items qualify (or
-    for non-judge runs).
+    skipped, errored, or not judged. Shows `false_positive` and `new_finding`
+    for split runs, or `extra` for legacy runs. Returns an empty list when no
+    items qualify (or for non-judge runs).
     """
     count_format = scoring_mod.judge_count_format(run)
     if count_format is None:
@@ -364,14 +365,23 @@ def _judge_notes_markdown(run: dict) -> list[str]:
         j = item.get("judge")
         if not isinstance(j, dict):
             continue
-        inc = j.get("incumbent") or {}
-        cand = j.get("candidate") or {}
+        inc_raw = j.get("incumbent")
+        cand_raw = j.get("candidate")
+        inc = inc_raw if isinstance(inc_raw, dict) else {}
+        cand = cand_raw if isinstance(cand_raw, dict) else {}
+        inc_missing = not isinstance(inc_raw, dict) or not inc_raw
+        cand_missing = not isinstance(cand_raw, dict) or not cand_raw
         inc_hit = set(inc.get("hit") or [])
         cand_hit = set(cand.get("hit") or [])
         inc_counts = tuple(inc.get(k) or 0 for k in count_keys)
         cand_counts = tuple(cand.get(k) or 0 for k in count_keys)
         has_status = bool(
-            inc.get("skipped") or inc.get("error") or cand.get("skipped") or cand.get("error")
+            inc_missing
+            or cand_missing
+            or inc.get("skipped")
+            or inc.get("error")
+            or cand.get("skipped")
+            or cand.get("error")
         )
         if (
             not has_status
@@ -381,11 +391,19 @@ def _judge_notes_markdown(run: dict) -> list[str]:
             and not any(c > 0 for c in cand_counts)
         ):
             continue
-        point_ids = [p["id"] for p in (item.get("rubric_points") or []) if isinstance(p, dict) and "id" in p]
+        point_ids = [
+            p["id"]
+            for p in (item.get("rubric_points") or [])
+            if isinstance(p, dict) and "id" in p
+        ]
         item_id = _escape_md_cell(item.get("id", ""))
         for arm in ("incumbent", "candidate"):
-            rec = j.get(arm) or {}
-            if rec.get("skipped"):
+            rec = j.get(arm)
+            if not isinstance(rec, dict) or not rec:
+                missed_str = ""
+                count_cells = [""] * len(count_keys)
+                note_str = "not judged"
+            elif rec.get("skipped"):
                 missed_str = ""
                 count_cells = [""] * len(count_keys)
                 note_str = _escape_md_cell(rec["skipped"])

@@ -442,3 +442,37 @@ def test_split_judge_report_markdown_shows_skipped_or_errored_arms(tmp_path):
     assert "| item | arm | missed | false_positive | new_finding | note |" in md
     assert "| q00 | candidate |  |  |  | skipped: arm error |" in md
     assert "| q01 | incumbent |  |  |  | error: timeout |" in md
+
+
+def test_split_judge_report_markdown_shows_unjudged_arm(tmp_path):
+    suite_path = _judge_suite_path(tmp_path, n=2)
+    s = suite.load(suite_path)
+    run = _split_judge_run(2, suite_path)
+    # q00: incumbent judged (hit p0, zero counts), candidate absent (e.g. cost cap / quota stop)
+    run["items"][0]["judge"]["incumbent"] = {
+        "hit": ["p0"],
+        "false_positive": 0,
+        "new_finding": 0,
+        "notes": "",
+        "error": None,
+    }
+    del run["items"][0]["judge"]["candidate"]
+    # q01: incumbent judged with empty hits and zero counts, candidate absent
+    run["items"][1]["judge"]["incumbent"] = {
+        "hit": [],
+        "false_positive": 0,
+        "new_finding": 0,
+        "notes": "",
+        "error": None,
+    }
+    del run["items"][1]["judge"]["candidate"]
+
+    result = report.build_verdict(run, s, None, None)
+    md = report.render(run, s, result, fmt="md")
+
+    assert "## Judge notes" in md
+    assert "| item | arm | missed | false_positive | new_finding | note |" in md
+    assert "| q00 | incumbent |  | 0 | 0 |  |" in md
+    assert "| q00 | candidate |  |  |  | not judged |" in md
+    assert "| q01 | incumbent | p1 | 0 | 0 |  |" in md
+    assert "| q01 | candidate |  |  |  | not judged |" in md
