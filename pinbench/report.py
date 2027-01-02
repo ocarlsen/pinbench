@@ -188,6 +188,10 @@ def render_markdown(run: dict, suite, result: verdict_mod.Verdict) -> str:
         lines.append(f"> {reuse_line}")
         lines.append("")
     lines.append(result.rule_text)
+    notes_lines = _judge_notes_markdown(run)
+    if notes_lines:
+        lines.append("")
+        lines.extend(notes_lines)
     return "\n".join(lines) + "\n"
 
 
@@ -336,6 +340,94 @@ def _judge_counts_line(run: dict) -> Optional[str]:
         mean = scoring_mod.judge_new_finding_mean(run, arm)
         parts.append(f"{arm} " + ("n/a" if mean is None else f"{mean:.2f}/item"))
     return "new findings (reported, not scored): " + ", ".join(parts)
+
+
+def _escape_md_cell(text: str) -> str:
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return " ".join(normalized.split("\n")).replace("|", "\\|").strip()
+
+
+def _judge_notes_markdown(run: dict) -> list[str]:
+    """Build the '## Judge notes' markdown table from run.json alone.
+
+    Includes one row per arm for every item where the arms differ on hits or on
+    any count, where either arm has a count above zero, or where either arm was
+    skipped, errored, or not judged. Shows `false_positive` and `new_finding`
+    for split runs, or `extra` for legacy runs. Returns an empty list when no
+    items qualify (or for non-judge runs).
+    """
+    count_format = scoring_mod.judge_count_format(run)
+    if count_format is None:
+        return []
+    count_keys = ("false_positive", "new_finding") if count_format == "split" else ("extra",)
+    rows: list[str] = []
+    for item in run.get("items") or []:
+        j = item.get("judge")
+        if not isinstance(j, dict):
+            continue
+        inc_raw = j.get("incumbent")
+        cand_raw = j.get("candidate")
+        inc = inc_raw if isinstance(inc_raw, dict) else {}
+        cand = cand_raw if isinstance(cand_raw, dict) else {}
+        inc_missing = not isinstance(inc_raw, dict) or not inc_raw
+        cand_missing = not isinstance(cand_raw, dict) or not cand_raw
+        inc_hit = set(inc.get("hit") or [])
+        cand_hit = set(cand.get("hit") or [])
+        inc_counts = tuple(inc.get(k) or 0 for k in count_keys)
+        cand_counts = tuple(cand.get(k) or 0 for k in count_keys)
+        has_status = bool(
+            inc_missing
+            or cand_missing
+            or inc.get("skipped")
+            or inc.get("error")
+            or cand.get("skipped")
+            or cand.get("error")
+        )
+        if (
+            not has_status
+            and inc_hit == cand_hit
+            and inc_counts == cand_counts
+            and not any(c > 0 for c in inc_counts)
+            and not any(c > 0 for c in cand_counts)
+        ):
+            continue
+        point_ids = [
+            p["id"]
+            for p in (item.get("rubric_points") or [])
+            if isinstance(p, dict) and "id" in p
+        ]
+        item_id = _escape_md_cell(item.get("id", ""))
+        for arm in ("incumbent", "candidate"):
+            rec = j.get(arm)
+            if not isinstance(rec, dict) or not rec:
+                missed_str = ""
+                count_cells = [""] * len(count_keys)
+                note_str = "not judged"
+            elif rec.get("skipped"):
+                missed_str = ""
+                count_cells = [""] * len(count_keys)
+                note_str = _escape_md_cell(rec["skipped"])
+            elif rec.get("error"):
+                missed_str = ""
+                count_cells = [""] * len(count_keys)
+                note_str = _escape_md_cell(f"error: {rec['error']}")
+            else:
+                hit_set = set(rec.get("hit") or [])
+                missed = [pid for pid in point_ids if pid not in hit_set]
+                missed_str = _escape_md_cell(", ".join(missed))
+                count_cells = [str(rec.get(k) or 0) for k in count_keys]
+                note_str = _escape_md_cell(rec.get("notes") or "")
+            rows.append("| " + " | ".join([item_id, arm, missed_str, *count_cells, note_str]) + " |")
+    if not rows:
+        return []
+    headers = ["item", "arm", "missed", *count_keys, "note"]
+    return [
+        "## Judge notes",
+        "",
+        "| " + " | ".join(headers) + " |",
+        "|" + "|".join(["---"] * len(headers)) + "|",
+        *rows,
+    ]
 
 
 def _ratio(a, b):
