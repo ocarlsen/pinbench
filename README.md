@@ -128,7 +128,7 @@ described in [Limits](docs/limits.md).
 
 Thanks to [everyone who has contributed](https://github.com/ocarlsen/pinbench/graphs/contributors).
 Their PRs have made runs safer to resume, refused retired model ids before any money is spent,
-and added the judge's notes to the report.
+let suites set their own timeouts, and added the judge's notes to the report.
 
 The [open issues](https://github.com/ocarlsen/pinbench/issues) are a good place to start, and a
 PR for something else is fine too. Please add a test for any change in behavior. The tests need no
