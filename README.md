@@ -124,6 +124,17 @@ Runs entirely offline; `PINBENCH_NO_NETWORK=1` is set by `conftest.py`, and
 `test_no_network.py` proves the full CLI pipeline never opens a socket. Adding a provider is
 described in [Limits](docs/limits.md).
 
+## Contributing
+
+Thanks to [everyone who has contributed](https://github.com/ocarlsen/pinbench/graphs/contributors).
+Their PRs have made runs safer to resume, refused retired model ids before any money is spent,
+and added the judge's notes to the report.
+
+The [open issues](https://github.com/ocarlsen/pinbench/issues) are a good place to start, and a
+PR for something else is fine too. Please add a test for any change in behavior. The tests need no
+API keys. I review every PR before it merges, and I'm happy to fix small conflicts on your branch if
+you leave "Allow edits by maintainers" on.
+
 ## License
 
 MIT. See `LICENSE`.
